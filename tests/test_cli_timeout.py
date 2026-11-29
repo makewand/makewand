@@ -50,8 +50,15 @@ def test_direct_cli_timeout_global_total(provider):
     assert parsed_timeout(["--total-timeout", "2400", provider]) == 2400
 
 
+def test_default_matches_route_normal_review():
+    # Most Claude and Antigravity reviews outlast 300 s; route prints 1800 for a normal review.
+    from makewand.route_cli import _execution_options
+
+    assert set(cli.TIMEOUT_DEFAULTS.values()) == {_execution_options("review", "normal")["timeout"]} == {1800}
+
+
 @pytest.mark.parametrize("command, default", [
-    ("review", 300), ("sandbox", 120),
+    ("review", 1800), ("sandbox", 120),
 ])
 def test_other_cli_timeout_defaults_unchanged(command, default):
     assert parsed_timeout([command]) == default

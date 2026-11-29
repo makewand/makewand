@@ -9,6 +9,12 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+- 派发和 `review` 没写 `--timeout`、`--total-timeout` 时，单次时限从 300 秒改为 1800 秒，和 `route` 给普通审查的值、Codex 审查的上限一致。11-22 到 11-29 的审查耗时中位数：Claude Fable 605 秒（九成超过 300 秒），agy gemini-4-carbon-high 956 秒。agy 的派发约 5% 没写时限，撞上 300 秒时模型已经跑完一段，结果却记为超时（退出码 16），还要换审查方重派（11-27 21:12 有一次）。Claude Code 和 Codex 发起的派发几乎都写了时限，不受影响。
+- `outcome` 的档位也认 `route` 自己用的词：难度 `mechanical`/`normal`/`hard` 和 `cheap`/`strong`、`便宜档`/`中档`/`强档`。各会话一周里约 8 次写成 `strong`、`hard` 被拒（11-06 那次修改的注释里提到见过 `strong`，但没把它加进去）。写错时提示参数顺序 `outcome <工具> <档位> <任务类型> <pass|fail>`，最常见的错是把工具名放到档位的位置。
+- `outcome`、`budget`、`mark`、`status` 等不派发模型的命令带了 `--review-author`、`--exclude-review-family`、`--allow-same-family-review` 时，打印一行“用不到，已忽略”后照常执行。此前报“审查约束需要提供方命令同时使用 --risk high 和 --readonly”，调用方是从派发命令照抄过来的，这个提示指错了方向（约 16 次）。派发命令带这些参数仍须同时有 `--risk high` 和 `--readonly`。
+- `outcome --candidate-hash` 接受大写和 `sha256:` 前缀，记入时统一成小写。传入 40 位 git 提交号时，提示要的是完整候选差异的 SHA256，并说明可以用 `git diff <基线>...<候选> | sha256sum` 计算（约 12 次）。
+- 同一请求里同一工具审第 2、3 轮时，`outcome` 也能从调用账本补上实测的 `--seconds`/`--calls`。条件是这个工具的调用都已结束、它的每次早先调用各有一条成绩，且最新那条成绩之后它只起过一次调用（成绩总在调用之后记）。此前只在这个工具整个请求只调用过一次时才补，第二轮带 `--candidate-verdict` 记账会被拒，调用方只好手填数字（约 18 次）。证明不了的情况仍然拒绝，例如两次调用都在上一条成绩之前、上一条成绩之后起过两次调用、还有调用没结束、或者型号不符。
+
 - 沙箱里有进程把内存用到上限时，只杀掉那一个进程，模型会话照常继续。原来沙箱的 systemd scope 用默认的 `OOMPolicy=stop`：内核杀掉超限的进程后，systemd 接着停掉整个 scope，会话随之结束。11-28 21:29 一次审查就这样白费了 17 分钟：审查方自己跑的实验用满了 8G，makewand 只看到退出码 -15、报“结果未知”，给出的原因是 agy 的一行无关警告。现在 scope 带 `OOMPolicy=continue`（systemd 253 起支持，旧版本照旧不带），内存上限不变，内核仍杀占用最多的进程，其余进程收到“该进程被杀”后继续。scope 改为有名字（`makewand-sandbox-<16 位十六进制>`），进程异常结束时按名字查用户日志：systemd 记录了内存上限或 systemd-oomd 杀进程的，失败说明第一行写明原因和调大上限的变量 `MAKEWAND_SANDBOX_MEMORY_MAX`，provider 自己的最后几行跟在后面。结果仍记为“结果未知”，因为模型可能已经运行过。Muse 自带的 scope 同样处理。
 - Grok 的 `Couldn't set model '<型号>': ... Run 'grok models' to see available models.` 和 Claude Code 的 `There's an issue with the selected model (<型号>). It may not exist or you may not have access to it.` 改记为已知失败（退出码 10），不再是“结果未知”：两者都在发出提示词之前。Claude 这一条按型号记录，`route` 把该型号排到后面；Grok 不记录，因为 10-30 出现的两次正赶上 Muse 和 Codex 也取不到各自的型号列表，“unknown model id”很可能是 Grok 取不到列表，而不是型号没了。
 - 只读审查读不到受管理文件的问题补完（接下一条）。没扫到的目录超过 512 个、需要合并成上级目录来遮蔽时，现在先在未纳入版本管理的目录分叉的地方合并：最深的分叉先合并，数量够了就停，不合并到含受管理文件的目录和 `.git` 里；这样仍不够时才按原来的方式合并。下一条里还读不到的受管理文件（两个项目各 105 个、184 个）在本机实测降到 0，四个大项目都是 0。合并改为排序后一遍完成，耗时不随目录层数增加（几千个目录约 0.1 秒）。没有 `.git` 目录的工作区和可写会话仍按原来的方式合并；有 `.git` 但索引读不出来时，只保证不合并到 `.git` 里。

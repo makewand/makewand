@@ -43,7 +43,11 @@ DIRECT_TASK_COMMANDS = frozenset({
 
 # Refresh a little before health treats the snapshot as expired.
 _QUOTA_SNAPSHOT_FRESH_SECONDS = 600
-TIMEOUT_DEFAULTS = {**dict.fromkeys(DIRECT_TASK_COMMANDS, 300), "review": 300}
+# Without --timeout or --total-timeout. Route prints 1800 for a normal review and caps Codex reviews at
+# 1800; Claude Fable reviews took 605 s at the median (11-22..11-29) and Antigravity's 956 s, so the old
+# 300 s ended most of them as TIMEOUT after the model had run.
+DEFAULT_DIRECT_TIMEOUT = 1800
+TIMEOUT_DEFAULTS = {**dict.fromkeys(DIRECT_TASK_COMMANDS, DEFAULT_DIRECT_TIMEOUT), "review": DEFAULT_DIRECT_TIMEOUT}
 PROMPT_COMMANDS = DIRECT_TASK_COMMANDS
 
 
@@ -82,7 +86,7 @@ def _execute_direct_task(engine, execute, prompt, **kwargs):
         tier=kwargs.get("tier", "standard"), model=kwargs.get("model"),
         readonly=kwargs.get("readonly", False), repo_trust=kwargs.get("repo_trust", "trusted"),
         api_policy=api_policy, deadline_unix_ms=context.get("deadline_unix_ms"),
-        timeout_ms=max(1, math.ceil(kwargs.get("timeout", 300) * 1000)),
+        timeout_ms=max(1, math.ceil(kwargs.get("timeout", DEFAULT_DIRECT_TIMEOUT) * 1000)),
         budget_file=os.environ.get("MAKEWAND_CALL_BUDGET_FILE"),
         max_model_calls=int(maximum) if maximum else None,
         workflow=context.get("workflow") or "direct", risk=context.get("risk"),
@@ -924,17 +928,26 @@ def main():
         raise SystemExit(EXIT_USAGE_ERROR) from None
 
 
-_OUTCOME_TIER_NAMES = {"fast": 1, "standard": 2, "deep": 3, "balanced": 2, "power": 3}
+_OUTCOME_TIER_NAMES = {
+    "fast": 1, "standard": 2, "deep": 3, "balanced": 2, "power": 3,
+    # The words route itself prints: difficulties (routing_catalog maps them to tiers 1-3) and tier labels.
+    "mechanical": 1, "normal": 2, "hard": 3, "cheap": 1, "strong": 3, "便宜档": 1, "中档": 2, "强档": 3,
+}
 
 
 def _outcome_tier(text):
-    """`outcome` TIER: 1, 2, 3, or the dispatch tier names (5 runs used `standard` or `strong`)."""
+    """`outcome` TIER: 1, 2, 3, the dispatch tier names, or the difficulty and tier words route prints.
+
+    Callers wrote `strong` and `hard` about once a day (11-22..11-29) and had to retry.
+    """
     value = str(text).strip().lower()
     if value in ("1", "2", "3"):
         return int(value)
     if value in _OUTCOME_TIER_NAMES:
         return _OUTCOME_TIER_NAMES[value]
-    raise argparse.ArgumentTypeError(f"档位写 1、2、3，或 fast、standard、deep（收到 {text!r}）")
+    raise argparse.ArgumentTypeError(
+        f"档位写 1、2、3（也认 fast/standard/deep、mechanical/normal/hard、便宜档/中档/强档；收到 {text!r}）；"
+        "参数顺序是 outcome <工具> <档位> <任务类型> <pass|fail>")
 
 
 def _main():
@@ -1051,7 +1064,7 @@ def _main():
     p_claude.add_argument("--model", help="Specific model name")
     p_claude.add_argument("--stream", action="store_true", default=False)
     p_claude.add_argument("--timeout", type=int, default=None,
-                             help="Per-call timeout in seconds (default: --total-timeout, otherwise 300)")
+                             help="Per-call timeout in seconds (default: --total-timeout, otherwise 1800)")
     p_claude.add_argument("--readonly", action="store_true", default=False, help="Enforce read-only analysis without modifications")
 
     p_codex = subparsers.add_parser("codex", help="Run prompt directly with Codex CLI subscription", parents=[sub_common_parser])
@@ -1061,7 +1074,7 @@ def _main():
     p_codex.add_argument("--model", help="Specific model name")
     p_codex.add_argument("--stream", action="store_true", default=False)
     p_codex.add_argument("--timeout", type=int, default=None,
-                             help="Per-call timeout in seconds (default: --total-timeout, otherwise 300)")
+                             help="Per-call timeout in seconds (default: --total-timeout, otherwise 1800)")
     p_codex.add_argument("--readonly", action="store_true", default=False, help="Enforce read-only analysis without modifications")
 
     p_agy = subparsers.add_parser("agy", help="Run prompt directly with Antigravity CLI subscription", parents=[sub_common_parser])
@@ -1071,7 +1084,7 @@ def _main():
     p_agy.add_argument("--model", help="Specific model name")
     p_agy.add_argument("--stream", action="store_true", default=False)
     p_agy.add_argument("--timeout", type=int, default=None,
-                             help="Per-call timeout in seconds (default: --total-timeout, otherwise 300)")
+                             help="Per-call timeout in seconds (default: --total-timeout, otherwise 1800)")
     p_agy.add_argument("--readonly", action="store_true", default=False, help="Enforce read-only analysis without modifications")
 
     p_muse = subparsers.add_parser("muse", help="Run prompt directly with Muse Code subscription", parents=[sub_common_parser])
@@ -1081,7 +1094,7 @@ def _main():
     p_muse.add_argument("--model", help="Specific model name")
     p_muse.add_argument("--stream", action="store_true", default=False)
     p_muse.add_argument("--timeout", type=int, default=None,
-                             help="Per-call timeout in seconds (default: --total-timeout, otherwise 300)")
+                             help="Per-call timeout in seconds (default: --total-timeout, otherwise 1800)")
     p_muse.add_argument("--readonly", action="store_true", default=False, help="Enforce read-only analysis without modifications")
 
     p_grok = subparsers.add_parser("grok", help="Run prompt directly with Grok Build CLI (xAI subscription)", parents=[sub_common_parser])
@@ -1091,7 +1104,7 @@ def _main():
     p_grok.add_argument("--model", help="Specific model name")
     p_grok.add_argument("--stream", action="store_true", default=False)
     p_grok.add_argument("--timeout", type=int, default=None,
-                             help="Per-call timeout in seconds (default: --total-timeout, otherwise 300)")
+                             help="Per-call timeout in seconds (default: --total-timeout, otherwise 1800)")
     p_grok.add_argument("--readonly", action="store_true", default=False, help="Enforce read-only analysis without modifications")
 
     p_local = subparsers.add_parser("local", help="Run prompt directly with local self-hosted model (Ollama / vLLM, 0 token cost)", parents=[sub_common_parser])
@@ -1101,7 +1114,7 @@ def _main():
     p_local.add_argument("--model", help="Specific model name (e.g. gemma4:31b, llama3.2)")
     p_local.add_argument("--stream", action="store_true", default=False)
     p_local.add_argument("--timeout", type=int, default=None,
-                             help="Per-call timeout in seconds (default: --total-timeout, otherwise 300)")
+                             help="Per-call timeout in seconds (default: --total-timeout, otherwise 1800)")
     p_local.add_argument("--readonly", action="store_true", default=False, help="Enforce read-only analysis without modifications")
 
     p_observe = subparsers.add_parser("observe", help="Inspect all running AI sessions, classify behavior, and report makewand optimizations", parents=[sub_common_parser])
@@ -1137,7 +1150,7 @@ def _main():
 
     p_outcome = subparsers.add_parser("outcome", allow_abbrev=False, help="记录一次派活的验收成绩", parents=[sub_common_parser])
     p_outcome.add_argument("provider", metavar="PROVIDER", help="工具名：codex, claude, agy, grok, muse")
-    p_outcome.add_argument("outcome_tier", metavar="TIER", type=_outcome_tier, help="档位（1, 2, 3；也认 fast、standard、deep）")
+    p_outcome.add_argument("outcome_tier", metavar="TIER", type=_outcome_tier, help="档位（1, 2, 3；也认 fast/standard/deep、mechanical/normal/hard、便宜档/中档/强档）")
     p_outcome.add_argument("task_type", metavar="TYPE", help="子任务类型：review, implement, test, research, doc")
     p_outcome.add_argument("result", choices=["pass", "fail"], help="受委派工作是否通过验收；review 按审查有效性记，代码裁决用 --candidate-verdict")
     p_outcome.add_argument("--seconds", type=float, default=None, help="这次派活耗时秒数（可选）")
@@ -1174,7 +1187,7 @@ def _main():
     p_aider.add_argument("--model", help="Specific model name")
     p_aider.add_argument("--stream", action="store_true", default=False)
     p_aider.add_argument("--timeout", type=int, default=None,
-                             help="Per-call timeout in seconds (default: --total-timeout, otherwise 300)")
+                             help="Per-call timeout in seconds (default: --total-timeout, otherwise 1800)")
     p_aider.add_argument("--readonly", action="store_true", default=False, help="Enforce read-only analysis without modifications")
 
     p_deepseek = subparsers.add_parser("deepseek", help="Run prompt directly with DeepSeek API", parents=[sub_common_parser])
@@ -1184,7 +1197,7 @@ def _main():
     p_deepseek.add_argument("--model", help="Specific model name (e.g. deepseek-chat, deepseek-reasoner)")
     p_deepseek.add_argument("--stream", action="store_true", default=False)
     p_deepseek.add_argument("--timeout", type=int, default=None,
-                             help="Per-call timeout in seconds (default: --total-timeout, otherwise 300)")
+                             help="Per-call timeout in seconds (default: --total-timeout, otherwise 1800)")
     p_deepseek.add_argument("--readonly", action="store_true", default=False, help="Enforce read-only analysis without modifications")
 
     p_qwen = subparsers.add_parser("qwen", help="Run prompt directly with Aliyun Qwen API", parents=[sub_common_parser])
@@ -1194,7 +1207,7 @@ def _main():
     p_qwen.add_argument("--model", help="Specific model name (e.g. qwen2.5-coder-32b-instruct, qwen-max)")
     p_qwen.add_argument("--stream", action="store_true", default=False)
     p_qwen.add_argument("--timeout", type=int, default=None,
-                             help="Per-call timeout in seconds (default: --total-timeout, otherwise 300)")
+                             help="Per-call timeout in seconds (default: --total-timeout, otherwise 1800)")
     p_qwen.add_argument("--readonly", action="store_true", default=False, help="Enforce read-only analysis without modifications")
 
     for api_provider, label in (("glm", "Zhipu GLM API"), ("kimi", "Moonshot Kimi API"),
@@ -1206,7 +1219,7 @@ def _main():
         p_api.add_argument("--model", help="Specific model name")
         p_api.add_argument("--stream", action="store_true", default=False)
         p_api.add_argument("--timeout", type=int, default=None,
-                                 help="Per-call timeout in seconds (default: --total-timeout, otherwise 300)")
+                                 help="Per-call timeout in seconds (default: --total-timeout, otherwise 1800)")
         p_api.add_argument("--readonly", action="store_true", default=False, help="Enforce read-only analysis without modifications")
 
     for detect_only in ("cursor", "copilot"):
@@ -1325,8 +1338,16 @@ def _main():
     if high_risk and args.subcommand == "review":
         parser.error("高风险审查请使用 route review hard --risk high --not <实现方>，然后派发精确型号")
     if args.subcommand != "route":
-        review_options = any(getattr(args, name, None) for name in
-                             ("review_author", "exclude_review_family", "allow_same_family_review"))
+        review_names = [name for name in ("review_author", "exclude_review_family", "allow_same_family_review")
+                        if getattr(args, name, None)]
+        if review_names and args.subcommand not in PROMPT_COMMANDS and args.subcommand != "review":
+            # outcome, budget, mark, status ... dispatch nothing, so the review flags change nothing there.
+            # Callers copying them from the dispatch line were told to add --risk high and --readonly.
+            flags = "、".join("--" + name.replace("_", "-") for name in review_names)
+            print(f"makewand: {args.subcommand} 不派发模型，用不到 {flags}，已忽略", file=sys.stderr)
+            args.review_author, args.exclude_review_family, args.allow_same_family_review = None, [], False
+            review_names = []
+        review_options = bool(review_names)
         protected_review = high_risk and args.subcommand in PROMPT_COMMANDS and getattr(args, "readonly", False)
         if review_options and not protected_review:
             parser.error("审查约束需要提供方命令同时使用 --risk high 和 --readonly")
