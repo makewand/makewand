@@ -15,6 +15,10 @@ to one. API transports share their provider ceiling, with separate account
 pools. The per-project ceiling is one; ordinary Git worktrees share their
 repository identity. `MAKEWAND_PROJECT_ROOT` can explicitly group related
 directories. A request ID cannot have two simultaneous dispatches.
+Both limits bind calls that may write. Read-only calls (reviews) of one project
+or request run beside each other, never beside a call that may write there; a
+reader queued after a waiting writer of its project or request stays behind it.
+A call or queue ticket without the read-only flag counts as one that may write.
 AGY=2 is a local trial ceiling, not a vendor concurrency guarantee. Existing
 cooldowns, quota protections, credits prohibition and task routing still apply.
 

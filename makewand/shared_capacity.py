@@ -296,7 +296,9 @@ def fits(ticket, active, current_policy):
     if reader:
         if any(row.get("readonly") is not True for row in project_rows):
             return False
-    elif len(project_rows) >= current_policy["project_max"]:
+    elif (len(project_rows) >= current_policy["project_max"]
+          or any(row.get("readonly") is True for row in project_rows)):
+        # With project_max above 1 the count alone would let a writer in beside running readers.
         return False
     if ticket.get("task_id"):
         request_rows = [row for row in active if row.get("task_id") == ticket["task_id"]]
