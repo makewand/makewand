@@ -277,7 +277,8 @@ def _reserve_wait(engine, tier, model, readonly, *, capacity_policy, ticket_id, 
                 transaction["deadline_monotonic"] = lock_deadline
             try:
                 with shared_capacity.admission(capacity_policy, engine, kwargs["account_ref"], kwargs["budget_file"],
-                        kwargs["task_id"], ticket_id, transaction["deadline_monotonic"], working_directory) as gate:
+                        kwargs["task_id"], ticket_id, transaction["deadline_monotonic"], working_directory,
+                        readonly=readonly) as gate:
                     return _reserve_once(engine, tier, model, readonly, capacity_gate=gate,
                                          capacity_policy=capacity_policy, **transaction)
             except BudgetDeadlineError as error:

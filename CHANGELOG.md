@@ -9,6 +9,8 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+- 同一项目、同一请求里的只读调用（审查）可以并行。原来每个项目、每个请求同时都只放行一个调用，两个审查方审同一改动时只能一个接一个跑：11-28 23:07 dibiaoshui 的一次审查因此多等了 17.6 分钟。现在只读调用之间不再互相等待；可能改文件的调用仍然独占它的项目和请求，它运行时只读调用照样等待，它也要等正在运行的只读调用结束。排队时，只读调用排在比它先到、可能改文件的同项目或同请求调用后面，不会因为只读调用接连到来而一直插队。没有只读标记的调用（旧版本写下的排队票、读不到账本时缓存的记录、账本里缺这个字段的调用）一律按可能改文件处理。总并发和各工具的并发上限不变。
+
 - 派发和 `review` 没写 `--timeout`、`--total-timeout` 时，单次时限从 300 秒改为 1800 秒，和 `route` 给普通审查的值、Codex 审查的上限一致。11-22 到 11-29 的审查耗时中位数：Claude Fable 605 秒（九成超过 300 秒），agy gemini-4-carbon-high 956 秒。agy 的派发约 5% 没写时限，撞上 300 秒时模型已经跑完一段，结果却记为超时（退出码 16），还要换审查方重派（11-27 21:12 有一次）。Claude Code 和 Codex 发起的派发几乎都写了时限，不受影响。
 - `outcome` 的档位也认 `route` 自己用的词：难度 `mechanical`/`normal`/`hard` 和 `cheap`/`strong`、`便宜档`/`中档`/`强档`。各会话一周里约 8 次写成 `strong`、`hard` 被拒（11-06 那次修改的注释里提到见过 `strong`，但没把它加进去）。写错时提示参数顺序 `outcome <工具> <档位> <任务类型> <pass|fail>`，最常见的错是把工具名放到档位的位置。
 - `outcome`、`budget`、`mark`、`status` 等不派发模型的命令带了 `--review-author`、`--exclude-review-family`、`--allow-same-family-review` 时，打印一行“用不到，已忽略”后照常执行。此前报“审查约束需要提供方命令同时使用 --risk high 和 --readonly”，调用方是从派发命令照抄过来的，这个提示指错了方向（约 16 次）。派发命令带这些参数仍须同时有 `--risk high` 和 `--readonly`。
