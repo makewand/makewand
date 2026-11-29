@@ -622,15 +622,31 @@ def _infer_recent_request_id(
     return candidate_tasks[0] if len(candidate_tasks) == 1 else None
 
 
+def _candidate_hash(value):
+    """The full candidate diff's SHA256, lowercased; a git commit id is the usual mistake (12 runs)."""
+    text = str(value).strip()
+    if text[:7].lower() == "sha256:":
+        text = text[7:]
+    if re.fullmatch(r"[0-9a-fA-F]{64}", text):
+        return text.lower()
+    if re.fullmatch(r"[0-9a-fA-F]{40}", text):
+        raise ValueError("--candidate-hash 要的是完整候选差异的 SHA256（64 位十六进制），收到的 40 位像是 git 提交号；"
+                         "可用 git diff <基线>...<候选> | sha256sum 计算")
+    return text  # anything else is reported by the ledger
+
+
 def _measured_call(provider, model, request_id, rows, budget_file=None):
     """Measured seconds and calls of the only call an outcome can be about, from call-budget.json.
 
     Filled only when that is provable: the ledger still lists every call of this
     request (its task counter equals the unreleased calls listed, so none was compacted away),
-    exactly one of them is this provider's and it completed, no outcome of this
-    provider is recorded for the request yet, and a named model is the one the call
-    asked for. The seconds are the ones measured around the run, not wall-clock
-    differences. Anything else returns None and the caller must pass measured values.
+    every call of this provider in it completed, and either it made exactly one call and no
+    outcome of it is recorded for the request yet, or (a later round) exactly one of its calls
+    started after its newest outcome there while each earlier call has one. An outcome is
+    recorded after the call it is about, so that call is the only candidate. A named model
+    must be the one the call asked for. The seconds are the ones measured around the run,
+    not wall-clock differences. Anything else returns None and the caller must pass
+    measured values.
     """
     try:
         from makewand.layered_budget import default_path
@@ -651,16 +667,32 @@ def _measured_call(provider, model, request_id, rows, budget_file=None):
     if isinstance(used, bool) or not isinstance(used, int) or used != len(calls):
         return None
     mine = [entry for entry in calls if entry.get("engine") == provider]
-    if len(mine) != 1 or mine[0].get("status") != "completed":
+    if not mine or any(entry.get("status") != "completed" for entry in mine):
         return None
-    if any(isinstance(row, dict) and row.get("request_id") == request_id and row.get("provider") == provider
-           for row in rows or ()):
-        return None
+    recorded = [row for row in rows or ()
+                if isinstance(row, dict) and row.get("request_id") == request_id and row.get("provider") == provider]
+
+    def moment(value):
+        return value if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) else None
+
+    if not recorded:
+        if len(mine) != 1:
+            return None
+        call = mine[0]
+    else:
+        newest = [moment(row.get("ts")) for row in recorded]
+        started = [moment(entry.get("started_at")) for entry in mine]
+        if None in newest or None in started:
+            return None
+        later = [entry for entry, start in zip(mine, started) if start > max(newest)]
+        if len(later) != 1 or len(mine) - 1 != len(recorded):
+            return None
+        call = later[0]
     wanted = model.strip() if isinstance(model, str) and model.strip() else None
-    asked = mine[0].get("requested_model")
+    asked = call.get("requested_model")
     if wanted is not None and not (isinstance(asked, str) and asked.strip() == wanted):
         return None
-    seconds = mine[0].get("seconds")
+    seconds = call.get("seconds")
     if isinstance(seconds, bool) or not isinstance(seconds, (int, float)) or not math.isfinite(seconds) or seconds < 0:
         return None
     return round(float(seconds), 1), 1
@@ -713,15 +745,15 @@ def cmd_outcome(args) -> None:
             print("makewand: warning: review outcome without --candidate-verdict; the code verdict "
                   "(pass|fail|unverified) is what shows whether cross-model review is worth it. "
                   "It needs measured --seconds and actual --calls (taken from the call ledger when this "
-                  "provider made exactly one call in this request and it has no outcome yet); if you have "
-                  "none, record as is.",
+                  "provider made one call in this request since its last outcome, and every earlier call "
+                  "has one); if you have none, record as is.",
                   file=sys.stderr)
         if verdict is not None:
             details.update(review_validated=passed, candidate_approved={"pass": True, "fail": False, "unverified": None}[verdict])
         for name in ("caller", "request_id", "candidate_hash", "failure_kind"):
             value = getattr(args, name, None)
             if value is not None:
-                details[name] = value
+                details[name] = _candidate_hash(value) if name == "candidate_hash" else value
         ledger = OutcomeLedger()
         budget_file = getattr(args, "call_budget_file", None)
         recorded = ledger.record(

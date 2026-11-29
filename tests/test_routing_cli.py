@@ -287,14 +287,100 @@ class RoutingCliTests(unittest.TestCase):
         rows = [json.loads(line) for line in (self.routing_dir / "outcomes.jsonl").read_text().splitlines()]
         self.assertEqual(len(rows), 1)
 
-    def test_outcome_accepts_tier_names_and_explains_bad_ones(self):
-        named = self.run_cli("outcome", "codex", "standard", "implement", "pass", "--request-id", "tier-42")
-        self.assertEqual(named.returncode, 0, named.stderr)
+    def _rounds_ledger(self, request, *calls):
+        """Codex calls of one request as (started seconds ago, measured seconds[, model[, status]])."""
+        import time as _time
+        from makewand.shared_capacity import project
+        proj = project(self.work)[0]
+        now = _time.time()
+        rows = []
+        for index, (ago, seconds, *rest) in enumerate(calls):
+            rows.append({"id": f"{index:032x}", "engine": "codex", "tier": "standard",
+                         "requested_model": rest[0] if rest else "gpt-6-sol", "readonly": True,
+                         "started_at": now - ago, "finished_at": now - ago + seconds, "seconds": seconds,
+                         "status": rest[1] if len(rest) > 1 else "completed", "task_id": request,
+                         "result_status": "PASSED", "success": True,
+                         "scopes": [["tasks", request], ["projects", f"{proj}:2026-11-06"], ["machine", "2026-11-06"]]})
+        cfg = self.base / "config"
+        cfg.mkdir(parents=True, exist_ok=True)
+        (cfg / "call-budget.json").write_text(json.dumps({
+            "schema": 2, "maximum": 1000, "attempts": rows,
+            "scopes": {"tasks": {request: {"maximum": 3, "used": len(rows), "last_used": now}},
+                       "projects": {}, "machine": {}, "day": "2026-11-06", "clock": now}}), encoding="utf-8")
+        return now
+
+    def _earlier_outcome(self, request, ago, now):
+        self.routing_dir.mkdir(parents=True, exist_ok=True)
+        row = {"ts": now - ago, "provider": "codex", "tier": 2, "task_type": "review", "passed": True,
+               "seconds": 50.0, "calls": 1, "model": "gpt-6-sol", "effort": None, "review_validated": True,
+               "candidate_approved": False, "request_id": request, "candidate_hash": "b" * 64}
+        with open(self.routing_dir / "outcomes.jsonl", "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(row) + "\n")
+
+    def test_outcome_measures_the_next_round_of_the_same_provider(self):
+        # Round 1 ran and got its outcome; round 2 is the only call started after that outcome.
+        now = self._rounds_ledger("rounds-42", (1000, 50.0), (300, 77.7))
+        self._earlier_outcome("rounds-42", 500, now)
+        result = self.run_cli("outcome", "codex", "2", "review", "pass", "--candidate-verdict", "pass",
+                              "--candidate-hash", "c" * 64, "--model", "gpt-6-sol", "--request-id", "rounds-42")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("从调用账本补上实测 --seconds 77.7 --calls 1", result.stderr)
         rows = [json.loads(line) for line in (self.routing_dir / "outcomes.jsonl").read_text().splitlines()]
-        self.assertEqual(rows[-1]["tier"], 2)
-        wrong = self.run_cli("outcome", "codex", "strong", "implement", "pass", "--request-id", "tier-42")
+        self.assertEqual((rows[-1]["seconds"], rows[-1]["calls"], rows[-1]["candidate_approved"]), (77.7, 1, True))
+
+    def test_outcome_does_not_guess_a_later_round_it_cannot_prove(self):
+        cases = {
+            "both-before": ((1000, 50.0), (900, 60.0)),         # the outcome came after both calls
+            "two-after": ((1000, 50.0), (400, 60.0), (300, 70.0)),  # two calls since the outcome
+            "uncovered": ((1000, 50.0), (900, 60.0), (300, 70.0)),  # an earlier call has no outcome
+            "running": ((1000, 50.0), (300, 70.0, "gpt-6-sol", "started")),
+            "other-model": ((1000, 50.0), (300, 70.0, "gpt-6-astra")),
+        }
+        for request, calls in cases.items():
+            with self.subTest(request=request):
+                now = self._rounds_ledger(request, *calls)
+                self._earlier_outcome(request, 500, now)
+                result = self.run_cli("outcome", "codex", "2", "review", "pass", "--candidate-verdict", "fail",
+                                      "--model", "gpt-6-sol", "--request-id", request)
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertIn("cannot show which single call", result.stderr)
+
+    def test_outcome_candidate_hash_is_normalized_and_commit_ids_are_explained(self):
+        given = ("--seconds", "5", "--calls", "1", "--request-id", "hash-42")
+        upper = self.run_cli("outcome", "codex", "2", "review", "pass", "--candidate-verdict", "fail",
+                             "--candidate-hash", "sha256:" + "AB" * 32, *given)
+        self.assertEqual(upper.returncode, 0, upper.stderr)
+        rows = [json.loads(line) for line in (self.routing_dir / "outcomes.jsonl").read_text().splitlines()]
+        self.assertEqual(rows[-1]["candidate_hash"], "ab" * 32)
+        commit = self.run_cli("outcome", "codex", "2", "review", "pass", "--candidate-verdict", "fail",
+                              "--candidate-hash", "c1966fda0a69c56ff498323632e908d360cfbe99", *given)
+        self.assertEqual(commit.returncode, 2)
+        self.assertIn("像是 git 提交号", commit.stderr)
+        self.assertIn("sha256sum", commit.stderr)
+
+    def test_review_flags_are_ignored_where_nothing_is_dispatched(self):
+        result = self.run_cli("outcome", "codex", "2", "review", "pass", "--candidate-verdict", "fail",
+                              "--seconds", "5", "--calls", "1", "--request-id", "flags-42",
+                              "--risk", "high", "--review-author", "agy", "--exclude-review-family", "claude")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("outcome 不派发模型，用不到 --review-author、--exclude-review-family，已忽略", result.stderr)
+        # A dispatch still needs both protections for review constraints.
+        dispatch = self.run_cli("codex", "review this", "--review-author", "agy")
+        self.assertEqual(dispatch.returncode, 2)
+        self.assertIn("审查约束需要提供方命令同时使用 --risk high 和 --readonly", dispatch.stderr)
+
+    def test_outcome_accepts_tier_names_and_explains_bad_ones(self):
+        for name, tier in (("standard", 2), ("strong", 3), ("hard", 3), ("normal", 2), ("强档", 3), ("mechanical", 1)):
+            with self.subTest(name=name):
+                named = self.run_cli("outcome", "codex", name, "implement", "pass", "--request-id", "tier-42")
+                self.assertEqual(named.returncode, 0, named.stderr)
+                rows = [json.loads(line) for line in (self.routing_dir / "outcomes.jsonl").read_text().splitlines()]
+                self.assertEqual(rows[-1]["tier"], tier)
+        # The usual mistake: the tool name where the tier goes.
+        wrong = self.run_cli("outcome", "codex", "codex", "implement", "pass", "--request-id", "tier-42")
         self.assertEqual(wrong.returncode, 2)
-        self.assertIn("档位写 1、2、3，或 fast、standard、deep", wrong.stderr)
+        self.assertIn("档位写 1、2、3", wrong.stderr)
+        self.assertIn("参数顺序是 outcome <工具> <档位> <任务类型> <pass|fail>", wrong.stderr)
 
     def test_budget_without_an_action_shows_how_and_show_is_request(self):
         bare = self.run_cli("budget")
