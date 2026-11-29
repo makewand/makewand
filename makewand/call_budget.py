@@ -507,7 +507,12 @@ def request_budget(request_id, maximum=None, budget_file=None):
         with _ledger(value, migrate=False) as (path, data):
             counter = data.get("scopes", {}).get("tasks", {}).get(request_id)
             if counter is None:
-                raise BudgetError("request ID is not present in the shared ledger")
+                # Sessions asked this before their first dispatch about 36 times (10-21..11-29) and retried.
+                raise BudgetError(
+                    f"request ID is not present in the shared ledger：账本 {value} 里这个请求还没有放行过调用，"
+                    "没有可查或可调的上限。上限在第一次派发时按 --max-model-calls 建立（带 --request-id 时默认 3），"
+                    "之后才能用 budget request 查看或调整；派发时用了 --call-budget-file 的，这里也要带同一个；"
+                    "也请核对请求 ID 的拼写")
             before = counter["maximum"]
             if maximum is not None:
                 counter["maximum"] = maximum

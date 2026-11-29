@@ -32,6 +32,19 @@ class LayeredBudgetTests(unittest.TestCase):
             self.assertEqual(new["scopes"][group], old["scopes"][group])
         self.assertEqual(new["attempts"], old["attempts"])
 
+    def test_a_request_without_admitted_calls_is_explained_and_left_alone(self):
+        b.complete(b.reserve("fake", "fast", task_id="task-a", max_model_calls=5), True, 0)
+        before = self.data()
+        os.environ.pop("MAKEWAND_TASK_ID")  # a caller asking about a request of its own, not an inherited one
+        for maximum in (None, 4):
+            with self.assertRaises(b.BudgetError) as caught:
+                b.request_budget("not-dispatched-yet", maximum=maximum)
+            message = str(caught.exception)
+            self.assertIn("request ID is not present in the shared ledger", message)
+            self.assertIn("第一次派发时按 --max-model-calls 建立", message)
+            self.assertIn(str(self.path), message)
+        self.assertEqual(self.data(), before)
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
