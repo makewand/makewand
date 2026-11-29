@@ -227,6 +227,8 @@ def _source_rows(value):
                             "kind": "model", "ledger": value, "attempt": identifier,
                             "project": project_id, "label": entry.get("capacity_label") or "existing task",
                             "task_id": entry.get("task_id"), "started_at": started,
+                            # Only a call recorded as read-only shares its project and request (see fits).
+                            "readonly": entry.get("readonly") is True,
                             "lease": copy.deepcopy(lease),
                             # A lease answers for the limits it was admitted with; the stored
                             # floor only stands in for a lease written before those were kept.
@@ -285,10 +287,21 @@ def fits(ticket, active, current_policy):
     active = [row for row in active if row["kind"] == "model"]
     if len(active) >= current_policy["global_max"]:
         return False
-    if sum(row["project"] == ticket["project"] for row in active) >= current_policy["project_max"]:
+    # Read-only calls (reviews) share a project and a request with each other, so two reviewers of one
+    # change run side by side (11-28 one waited 17.6 minutes for the other). A call that may write still
+    # needs the project and the request to itself, and readers wait while it runs. A row or ticket
+    # without the flag (an older binary, an unreadable ledger) counts as one that may write.
+    reader = ticket.get("readonly") is True
+    project_rows = [row for row in active if row["project"] == ticket["project"]]
+    if reader:
+        if any(row.get("readonly") is not True for row in project_rows):
+            return False
+    elif len(project_rows) >= current_policy["project_max"]:
         return False
-    if ticket.get("task_id") and any(row.get("task_id") == ticket["task_id"] for row in active):
-        return False
+    if ticket.get("task_id"):
+        request_rows = [row for row in active if row.get("task_id") == ticket["task_id"]]
+        if request_rows and not (reader and all(row.get("readonly") is True for row in request_rows)):
+            return False
     wanted = ticket["lease"]["keys"]
     provider = wanted[0][:-len(":provider")]
     for index, key in enumerate(wanted):
@@ -301,6 +314,20 @@ def fits(ticket, active, current_policy):
         if len(conflicting) >= maximum:
             return False
     return True
+
+
+def _behind_writer(ticket, earlier):
+    """A reader queued after a waiting call that may write in its project or request stays behind it.
+
+    Readers fit beside each other, so without this a stream of reviews could keep that call
+    out of its project; before readers shared, the project's tickets were served in order.
+    """
+    if ticket.get("readonly") is not True:
+        return False
+    return any(row["kind"] == "model" and row.get("readonly") is not True
+               and (row["project"] == ticket["project"]
+                    or bool(ticket.get("task_id")) and row.get("task_id") == ticket["task_id"])
+               for row in earlier)
 
 
 def diagnostic(state, ticket, current_policy):
@@ -333,7 +360,8 @@ class Gate:
 
 
 @contextmanager
-def admission(current_policy, engine, account, value, task_id, ticket_id, deadline=None, working_directory=None):
+def admission(current_policy, engine, account, value, task_id, ticket_id, deadline=None, working_directory=None,
+              readonly=False):
     from makewand.call_budget import BudgetError, ConcurrencyBusyError, BudgetConfigError
     if current_policy is None:
         yield None
@@ -343,7 +371,8 @@ def admission(current_policy, engine, account, value, task_id, ticket_id, deadli
     project_id, label = project(working_directory)
     now = time.time()
     ticket = {"id": ticket_id, "kind": "model", "ledger": value, "attempt": "", "project": project_id,
-              "label": label, "task_id": task_id, "started_at": now, "limits": limits(engine, current_policy),
+              "label": label, "task_id": task_id, "started_at": now, "readonly": readonly is True,
+              "limits": limits(engine, current_policy),
               "lease": {"keys": account_leases.keys(engine, account), "owner": account_leases.process_ref(os.getpid()),
                         "workers": [], "launch_pending": False, "heartbeat_at": now, "expires_at": now + 30}}
     try:
@@ -356,7 +385,9 @@ def admission(current_policy, engine, account, value, task_id, ticket_id, deadli
             else:
                 state["queue"].append(ticket)
             active = list(state["active"].values())
-            candidates = [row for row in state["queue"] if row["kind"] == "model" and fits(row, active, current_policy)]
+            queue = state["queue"]
+            candidates = [row for index, row in enumerate(queue) if row["kind"] == "model"
+                          and fits(row, active, current_policy) and not _behind_writer(row, queue[:index])]
             eligible = min(candidates, key=lambda row: state.get("project_turns", {}).get(row["project"], 0), default=None)
             if eligible is None or eligible["id"] != ticket_id:
                 save(path, state)

@@ -48,7 +48,7 @@ makewand route review normal --self <你> --not <实现方> --request-id <ID> --
 
 `makewand budget request --request-id <ID> --json` 查看已用计数。只有用户明确同意扩大额度后，才可用 `makewand budget request --request-id <ID> --set-limit <N> --max-model-calls <N>` 调整原上限，每次只加用户同意的次数。加之前先用 `makewand outcome <审查方> <档> review pass --candidate-verdict fail --request-id <ID> --candidate-hash <SHA256>`（另带 `--model`、`--effort` 和实测 `--seconds`/`--calls`）记下上一轮：审查工作记 pass 表示你核实了它找到的缺陷，候选记 fail；没有这条记录不加次数。之后的 route 和派发命令都带新总额 `--max-model-calls <N>`，带旧总额会把上限压回去；保留 ID 和已用计数，不退款、不另建请求。
 
-始终指定 `--cwd`，沿用 route 的 timeout、total-timeout 和仓库信任级别，审查保持 readonly。review/test/research/doc 三档为 900/1800/5400 秒，implement 为 1200/3600/10800 秒。Codex 审查默认最多 1800 秒，显式总时限优先。只给 total-timeout 时单次跟随，都不给时默认 1800 秒。按实际模型和推理深度选够用的档位。已有同一任务在运行时，后台等它完成。同项目或账号已占满时，避免重复排队。
+始终指定 `--cwd`，沿用 route 的 timeout、total-timeout 和仓库信任级别，审查保持 readonly。review/test/research/doc 三档为 900/1800/5400 秒，implement 为 1200/3600/10800 秒。Codex 审查默认最多 1800 秒，显式总时限优先。只给 total-timeout 时单次跟随，都不给时默认 1800 秒。按实际模型和推理深度选够用的档位。已有同一任务在运行时，后台等它完成。只读审查在同一项目、同一请求里可以并行；会改文件的任务独占项目，和只读审查也互相等待。同项目或账号已占满时，避免重复排队。
 
 ## 判定与记账
 

@@ -90,6 +90,62 @@ class SharedCapacityTests(unittest.TestCase):
         b = self.reserve("b", "agy", project="project")
         self.finish("b", b)
 
+    def test_read_only_calls_share_a_project_and_a_request_but_not_with_a_writer(self):
+        # Two reviewers of one change, in one project and one request, run side by side.
+        a = self.reserve("a", "codex", task_id="same-request", project="project", readonly=True)
+        b = self.reserve("b", "agy", task_id="same-request", project="project", readonly=True)
+        # A call that may write waits for them, in the project and in the request.
+        with self.assertRaises(budget.ConcurrencyBusyError):
+            self.reserve("c", "agy", project="project")
+        with self.assertRaises(budget.ConcurrencyBusyError):
+            self.reserve("d", "claude", task_id="same-request")
+        self.finish("a", a)
+        self.finish("b", b)
+        c = self.reserve("c", "agy", project="project")
+        # Readers wait while it runs, in its project and in its request.
+        with self.assertRaises(budget.ConcurrencyBusyError):
+            self.reserve("e", "codex", project="project", readonly=True)
+        with self.assertRaises(budget.ConcurrencyBusyError):
+            self.reserve("f", "codex", task_id="c", readonly=True)
+        self.finish("c", c)
+        # The global and provider caps still hold for readers.
+        g = self.reserve("g", "codex", project="project", readonly=True)
+        with self.assertRaises(budget.ConcurrencyBusyError):
+            self.reserve("h", "codex", project="project", readonly=True)
+        self.finish("g", g)
+
+    def test_a_waiting_writer_is_not_overtaken_by_later_readers(self):
+        a = self.reserve("a", "codex", project="project", readonly=True)
+        current = capacity.policy()
+        os.environ["MAKEWAND_PROJECT_ROOT"] = str(self.root / "project")
+        # A call that may write queues behind the running reader ...
+        with self.assertRaises(budget.ConcurrencyBusyError):
+            with capacity.admission(current, "agy", None, str(self.root / "w.json"), "w", "writer"):
+                self.fail("writer admitted beside a reader")
+        # ... and a reader that comes later waits behind it, though it would fit beside the first reader.
+        with self.assertRaises(budget.ConcurrencyBusyError):
+            with capacity.admission(current, "claude", None, str(self.root / "r.json"), "r", "reader", readonly=True):
+                self.fail("a later reader overtook the waiting writer")
+        self.finish("a", a)
+        with capacity.admission(current, "agy", None, str(self.root / "w.json"), "w", "writer") as gate:
+            w = budget._reserve_once("agy", "fast", task_id="w", budget_file=str(self.root / "w.json"),
+                                     capacity_gate=gate, capacity_policy=current)
+        self.finish("w", w)
+        capacity.cancel("reader", current)
+
+    def test_a_call_not_recorded_as_read_only_keeps_its_project(self):
+        a = self.reserve("a", "codex", project="project", readonly=True)
+        # The ledger row an older binary or a hand edit left without the flag counts as a writer.
+        ledger = self.root / "a.json"
+        data = json.loads(ledger.read_text())
+        for attempt in data["attempts"]:
+            attempt.pop("readonly", None)
+        ledger.write_text(json.dumps(data))
+        with self.assertRaises(budget.ConcurrencyBusyError):
+            self.reserve("b", "agy", project="project", readonly=True)
+        self.finish("a", a)
+        self.finish("b", self.reserve("b", "agy", project="project", readonly=True))
+
     def test_no_wait_refusal_leaves_no_pending_ticket_or_charged_call(self):
         first = self.reserve("a", "codex")
         with patch.dict(os.environ, MAKEWAND_LEASE_WAIT_SECONDS="300"), \
