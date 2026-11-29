@@ -177,8 +177,8 @@ class NestedRepositoryTests(NestedFixture):
             git_helper.run_git_cmd(["git", "status", "--porcelain"], cwd=str(repo))
         executed, env = run.call_args.args[0], run.call_args.kwargs["env"]
         settings = {env[f"GIT_CONFIG_KEY_{i}"]: env[f"GIT_CONFIG_VALUE_{i}"] for i in range(int(env["GIT_CONFIG_COUNT"]))}
-        self.assertEqual(settings, {"diff.ignoreSubmodules": "dirty", "submodule.recurse": "false",
-                                    "fetch.recurseSubmodules": "false", "push.recurseSubmodules": "no"})
+        for key, value in git_helper._SUBMODULE_BARRIER:
+            self.assertEqual(settings.get(key), value)
         self.assertIn("--ignore-submodules=dirty", executed[executed.index("status"):])
 
     def test_a_users_submodule_recurse_never_enters_a_submodule(self):

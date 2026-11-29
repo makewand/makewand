@@ -403,7 +403,7 @@ def cmd_status(args):
         else:
             print(c(f"  ⚡ 韧性单工具独立闭环模式 (活跃工具数: N={len(active_tools)}，当前仅 1 个可用):", COLOR_YELLOW + COLOR_BOLD))
             print(f"     • 当前唯一可用工具: {c(single, COLOR_BOLD + COLOR_GREEN)} (其余工具的不可用原因见上方运行状态)")
-        print(f"     • 闭环机制: 由 [{single}] 独立编码，并在独立影子沙箱 (Shadow Worktree) 中进行严格对抗性自我盲审验收。")
+        print(f"     • 闭环机制: 由 [{single}] 独立编码，并通过独立审查闭环验收。")
     else:
         print(c("  ❌ 当前未检测到任何已登录或已配置凭据的 AI 工具！", COLOR_RED + COLOR_BOLD))
         print("     提示: 请至少登录一个订阅 CLI 或设置任意一个 API Key (如 export DEEPSEEK_API_KEY=...)。")

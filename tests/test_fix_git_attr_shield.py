@@ -101,14 +101,16 @@ class CommondirShieldTests(FilterFixture):
 
 
     def test_review_diff_shields_the_commondir_of_a_nested_repository(self):
-        # The sandbox cannot write the top-level .git but can plant a nested
-        # repository, a common directory in the work tree and .gitmodules.
+        # An indexed submodule with a linked gitdir/commondir under .git/modules/
+        # must have its commondir info/attributes shielded during review diff.
         top = self.repository(self.root / "top", {"a.txt": "a\n"})
-        common = self.committed_git_dir(top / "c", {"s.txt": "s\n"})
+        common = self.committed_git_dir(top / ".git" / "modules" / "common", {"s.txt": "s\n"})
         sub = top / "sub"
         self.linked_git_dir(sub, common)
-        (sub / "s.txt").write_text("s\nchanged\n")
         (top / ".gitmodules").write_text('[submodule "sub"]\n\tpath = sub\n\turl = ./sub\n')
+        self.git(top, "add", ".gitmodules", "sub")
+        self.git(top, "commit", "-qm", "sub")
+        (sub / "s.txt").write_text("s\nchanged\n")
         self.plant_filter(common / "config")
         self.plant_attributes(common)
 

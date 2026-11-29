@@ -203,6 +203,7 @@ def _sanitize_git_env(env: Optional[Dict[str, str]] = None) -> Dict[str, str]:
             continue
         clean[k] = v
     clean["GIT_OPTIONAL_LOCKS"] = "0"
+    clean["GIT_NO_LAZY_FETCH"] = "1"
     clean["NoDefaultCurrentDirectoryInExePath"] = "1"
     return clean
 
@@ -697,6 +698,74 @@ def _attributes_to_shield(metadata_dirs: List[Path]) -> List[Path]:
     return paths
 
 
+_KNOWN_GIT_HOOK_EVENTS = (
+    "applypatch-msg",
+    "pre-applypatch",
+    "post-applypatch",
+    "pre-commit",
+    "pre-merge-commit",
+    "prepare-commit-msg",
+    "commit-msg",
+    "post-commit",
+    "pre-rebase",
+    "post-checkout",
+    "post-merge",
+    "pre-push",
+    "pre-receive",
+    "update",
+    "proc-receive",
+    "post-receive",
+    "post-update",
+    "reference-transaction",
+    "push-to-checkout",
+    "pre-auto-gc",
+    "post-rewrite",
+    "sendemail-validate",
+    "fsmonitor-watchman",
+    "p4-changelist",
+    "p4-prepare-changelist",
+    "p4-post-changelist",
+    "p4-pre-submit",
+    "post-index-change",
+)
+
+
+def _config_hook_settings(listing: bytes) -> List[Tuple[str, str]]:
+    """Settings disabling all configured hook.<name>.* and known githooks events."""
+    names: Dict[str, None] = {event: None for event in _KNOWN_GIT_HOOK_EVENTS}
+    for record in listing.split(b"\0"):
+        if not record:
+            continue
+        key, _, value = record.partition(b"\n")
+        if not key.startswith(b"hook."):
+            continue
+        rest = key[len(b"hook."):]
+        name, dot, subkey = rest.rpartition(b".")
+        if dot and name:
+            names[os.fsdecode(name)] = None
+        if subkey == b"event" and value:
+            event_name = os.fsdecode(value.strip())
+            if event_name:
+                names[event_name] = None
+    return [(f"hook.{name}.enabled", "false") for name in names]
+
+
+def _disabled_config_hooks(git_command: List[str], cwd, env: Dict[str, str], timeout) -> List[Tuple[str, str]]:
+    """Disable every Git 2.54+ config-based hook (hook.<name>.command/event) and all known hook events."""
+    try:
+        listing = subprocess.run([*git_command, "config", "--null", "--get-regexp", r"^hook\."],
+                                 cwd=cwd, env=env, capture_output=True, timeout=timeout)
+    except subprocess.SubprocessError as exc:
+        raise OSError(f"Cannot list Git config hooks: {exc}") from exc
+    if listing.returncode == 1:
+        return _config_hook_settings(b"")
+    if listing.returncode != 0:
+        err_text = listing.stderr if isinstance(listing.stderr, str) else os.fsdecode(listing.stderr)
+        raise OSError(f"Cannot list Git config hooks: {err_text.strip()}")
+    stdout_bytes = listing.stdout.encode("utf-8", "surrogateescape") if isinstance(listing.stdout, str) else listing.stdout
+    return _config_hook_settings(stdout_bytes)
+
+
 def _disabled_filter_drivers(git_command: List[str], cwd, env: Dict[str, str], timeout) -> List[Tuple[str, str]]:
     """Command-scope settings disabling every filter driver git's configuration defines for a
     command that starts with git_command (git and its global options) in cwd with env.
@@ -920,10 +989,11 @@ def run_git_cmd(cmd, cwd=None, input_data=None, binary=False, safe=True, timeout
                         pass
             if hardened:
                 settings = list(_SUBMODULE_BARRIER)
+                hook_cmd = [safe_git, "--no-pager", *SAFE_GIT_SECURITY_FLAGS, *cmd[1:sub_index]]
                 if subcommand == "apply":
                     # Listed under the shield, in the same context and as late as possible.
-                    settings += _disabled_filter_drivers([safe_git, "--no-pager", *SAFE_GIT_SECURITY_FLAGS,
-                                                          *cmd[1:sub_index]], process_cwd, git_env, timeout)
+                    settings += _disabled_filter_drivers(hook_cmd, process_cwd, git_env, timeout)
+                settings += _disabled_config_hooks(hook_cmd, process_cwd, git_env, timeout)
                 git_env.update(_config_environment(settings))
 
         # Git emits UTF-8 text independently of the Windows ANSI code page.
@@ -1028,30 +1098,114 @@ def _refused_init_roots() -> List[Path]:
 
 def get_submodule_paths(repo_dir: str) -> List[str]:
     """
-    Returns an ordered list of submodule relative paths, sorted descending by path depth
-    (deepest submodules first). Correctly handles submodule paths containing spaces.
+    Returns an ordered list of validated, indexed submodule relative paths, sorted descending by path depth
+    (deepest submodules first). Fails closed on unsafe paths, symlinks, or escaping gitdirs.
     """
     r_path = Path(repo_dir)
     gitmodules = r_path / ".gitmodules"
-    if not gitmodules.exists():
+    try:
+        gm_st = os.lstat(_fs_path(gitmodules))
+    except FileNotFoundError:
         return []
+    except OSError as exc:
+        raise OSError(f"Cannot inspect .gitmodules: {exc}") from exc
+    if stat.S_ISLNK(gm_st.st_mode):
+        raise OSError("Unsafe symlink .gitmodules in repository")
 
-    # 1. Read .gitmodules paths via git config (preserves spaces in path values)
     paths = _gitmodules_paths(r_path)
 
-    # 2. Also parse git submodule status --recursive with regex to capture nested submodules
-    st_code, st_out, error = run_git_cmd(["git", "submodule", "status", "--recursive"], cwd=str(r_path))
-    if st_code != 0:
-        raise OSError(f"Cannot read Git submodule status: {error}")
-    if st_code == 0 and st_out:
-        import re
-        for line in st_out.splitlines():
-            m = re.match(r"^[-+ U]?[0-9a-fA-F]+\s+(.*?)(?:\s+\([^\)]*\))?$", line)
-            if m:
-                paths.append(m.group(1).strip())
+    code, gitlinks, err = _index_gitlink_entries(r_path)
+    if code != 0:
+        raise OSError(f"Cannot list Git index gitlinks: {err}")
+    indexed_gitlinks = {os.fsdecode(k) for k in gitlinks}
+    if not paths:
+        if indexed_gitlinks:
+            missing = sorted(indexed_gitlinks)[0]
+            raise OSError(f"Indexed gitlink missing from .gitmodules: {missing!r}")
+        return []
 
-    # Sort descending by directory depth so nested submodules appear first
-    return sorted(list(dict.fromkeys(paths)), key=lambda s: len(Path(s).parts), reverse=True)
+    repo_real = os.path.realpath(r_path)
+    repo_norm = os.path.normcase(repo_real)
+    _, common_dir = _git_discovery(r_path)
+    modules_norm = os.path.normcase(os.path.realpath(common_dir / "modules")) if common_dir is not None else None
+
+    valid_paths: List[str] = []
+    norm_gitmodules_paths: set = set()
+    for sub_rel in dict.fromkeys(paths):
+        if not sub_rel or os.path.isabs(sub_rel) or sub_rel.startswith("\\"):
+            raise OSError(f"Unsafe submodule path in .gitmodules: {sub_rel!r}")
+        posix_rel = PurePosixPath(sub_rel.replace("\\", "/"))
+        if posix_rel.is_absolute() or ".." in posix_rel.parts:
+            raise OSError(f"Unsafe submodule path in .gitmodules: {sub_rel!r}")
+        norm_rel = posix_rel.as_posix()
+        if norm_rel in ("", "."):
+            raise OSError(f"Unsafe submodule path in .gitmodules: {sub_rel!r}")
+        if _behind_symlink(r_path, os.fsencode(norm_rel)):
+            raise OSError(f"Submodule path traverses a symlink: {norm_rel!r}")
+
+        sub_p = r_path / norm_rel
+        if os.path.islink(_fs_path(sub_p)) or _is_reparse_path(sub_p):
+            raise OSError(f"Submodule path is a symlink: {norm_rel!r}")
+        sub_real = os.path.realpath(sub_p)
+        sub_norm = os.path.normcase(sub_real)
+        try:
+            inside_repo = os.path.commonpath((repo_norm, sub_norm)) == repo_norm and sub_norm != repo_norm
+        except ValueError:
+            inside_repo = False
+        if not inside_repo:
+            raise OSError(f"Submodule path escapes repository: {norm_rel!r}")
+
+        norm_gitmodules_paths.add(norm_rel)
+        if norm_rel not in indexed_gitlinks:
+            continue
+
+        dot_git = sub_p / ".git"
+        try:
+            dg_st = os.lstat(_fs_path(dot_git))
+        except FileNotFoundError:
+            continue
+        except OSError as exc:
+            raise OSError(f"Cannot inspect submodule .git at {norm_rel!r}: {exc}") from exc
+
+        if stat.S_ISLNK(dg_st.st_mode) or _is_reparse_path(dot_git):
+            raise OSError(f"Unsafe symlink .git in submodule: {norm_rel!r}")
+        if stat.S_ISREG(dg_st.st_mode):
+            target = _gitfile_target(dot_git)
+            if target is None or modules_norm is None:
+                raise OSError(f"Invalid submodule gitfile at {norm_rel!r}")
+            target_norm = os.path.normcase(os.path.realpath(target))
+            common_norm = os.path.normcase(os.path.realpath(_git_common_dir(target)))
+            try:
+                in_modules = (
+                    os.path.commonpath((modules_norm, target_norm)) == modules_norm
+                    and os.path.commonpath((modules_norm, common_norm)) == modules_norm
+                )
+            except ValueError:
+                in_modules = False
+            if not in_modules:
+                raise OSError(f"Submodule gitdir escapes superproject modules directory: {norm_rel!r}")
+        elif stat.S_ISDIR(dg_st.st_mode):
+            cfg_file = dot_git / "config"
+            if cfg_file.exists():
+                cfg_code, _, cfg_err = run_git_cmd(
+                    ["git", "config", "--file", str(cfg_file), "--get-regexp",
+                     r"^(core\.worktree|include\.|includeif\.)"],
+                    cwd=str(r_path),
+                )
+                if cfg_code == 0:
+                    raise OSError(f"Unsafe core.worktree or include in submodule config: {norm_rel!r}")
+                if cfg_code != 1:
+                    raise OSError(f"Cannot inspect submodule config at {norm_rel!r}: {cfg_err}")
+        else:
+            raise OSError(f"Unexpected .git entry type in submodule: {norm_rel!r}")
+
+        valid_paths.append(norm_rel)
+
+    missing_mappings = sorted(indexed_gitlinks - norm_gitmodules_paths)
+    if missing_mappings:
+        raise OSError(f"Indexed gitlink missing from .gitmodules: {missing_mappings[0]!r}")
+
+    return sorted(valid_paths, key=lambda s: len(PurePosixPath(s).parts), reverse=True)
 
 
 def _gitmodules_paths(repo_dir: Union[str, Path]) -> List[str]:
@@ -1228,6 +1382,53 @@ def _read_workspace_diff(cwd, base_rev=None, arguments=(), binary=False):
         return empty, _printable(f"Cannot construct private Git diff index: {exc}")
 
 
+def _collect_submodule_diffs(
+    repo_root: str,
+    sub_baselines: Optional[Dict[str, str]],
+    visited: set,
+    depth: int = 0,
+    prefix: str = "",
+) -> Tuple[List[str], Optional[str]]:
+    """Recursively collect validated submodule diffs (cycle-guarded and depth-bounded)."""
+    if depth > 8:
+        return [], _printable("Submodule nesting exceeds maximum supported depth (8)")
+    try:
+        sub_paths = get_submodule_paths(repo_root)
+    except OSError as exc:
+        return [], _printable(str(exc))
+
+    sub_diffs: List[str] = []
+    for sub_rel in sub_paths:
+        sub_p = Path(repo_root) / sub_rel
+        if not (sub_p.exists() and (sub_p / ".git").exists()):
+            continue
+        sub_real = os.path.realpath(sub_p)
+        if sub_real in visited:
+            continue
+        visited.add(sub_real)
+        full_rel = f"{prefix}/{sub_rel}" if prefix else sub_rel
+        sub_base = sub_baselines.get(full_rel) if sub_baselines else None
+        if not sub_base and sub_baselines and not prefix:
+            sub_base = sub_baselines.get(sub_rel)
+        if not sub_base:
+            rev_code, gitlink_out, _ = run_git_cmd(["git", "rev-parse", f"HEAD:{sub_rel}"], cwd=repo_root)
+            if rev_code == 0 and gitlink_out and gitlink_out.strip():
+                sub_base = gitlink_out.strip()
+        sub_ref = sub_base if sub_base else "HEAD"
+        s_diff, s_err = _read_workspace_diff(str(sub_p), sub_ref, arguments=("--binary", *REVIEW_DIFF_FLAGS))
+        if s_err:
+            return [], _printable(f"Submodule {full_rel} diff extraction failed: {s_err}")
+        if s_diff and s_diff.strip():
+            sub_diffs.append(f"\n--- [Submodule: {full_rel}] (diff against {sub_ref}) ---\n{s_diff.strip()}")
+        nested_diffs, nested_err = _collect_submodule_diffs(
+            str(sub_p), sub_baselines, visited, depth=depth + 1, prefix=full_rel
+        )
+        if nested_err:
+            return [], nested_err
+        sub_diffs.extend(nested_diffs)
+    return sub_diffs, None
+
+
 def get_git_diff_status(cwd: str, base_rev: Optional[str] = None, sub_baselines: Optional[Dict[str, str]] = None) -> Tuple[str, Optional[str]]:
     """
     Extracts git diff for the workspace, including newly added, modified, and deleted files.
@@ -1255,25 +1456,10 @@ def get_git_diff_status(cwd: str, base_rev: Optional[str] = None, sub_baselines:
     if code == 0 and top.strip() and (os.path.normcase(os.path.realpath(top.strip()))
                                       != os.path.normcase(os.path.realpath(cwd))):
         repo_root = top.strip()  # launched from a subdirectory
-    sub_diffs = []
-    try:
-        sub_paths = get_submodule_paths(repo_root)
-    except OSError as exc:
-        return "", _printable(str(exc))
-    for sub_rel in sub_paths:
-        sub_p = Path(repo_root) / sub_rel
-        if sub_p.exists() and (sub_p / ".git").exists():
-            sub_base = sub_baselines.get(sub_rel) if sub_baselines else None
-            if not sub_base:
-                rev_code, gitlink_out, _ = run_git_cmd(["git", "rev-parse", f"HEAD:{sub_rel}"], cwd=repo_root)
-                if rev_code == 0 and gitlink_out and gitlink_out.strip():
-                    sub_base = gitlink_out.strip()
-            sub_ref = sub_base if sub_base else "HEAD"
-            s_diff, s_err = _read_workspace_diff(str(sub_p), sub_ref, arguments=("--binary", *REVIEW_DIFF_FLAGS))
-            if not s_err and s_diff and s_diff.strip():
-                sub_diffs.append(f"\n--- [Submodule: {sub_rel}] (diff against {sub_ref}) ---\n{s_diff.strip()}")
-            elif s_err:
-                return "", _printable(f"Submodule {sub_rel} diff extraction failed: {s_err}")
+    visited = {os.path.realpath(repo_root)}
+    sub_diffs, sub_err = _collect_submodule_diffs(repo_root, sub_baselines, visited)
+    if sub_err:
+        return "", sub_err
 
     full_diff = main_diff
     if sub_diffs:
@@ -1357,14 +1543,6 @@ def is_protected_production_path(path: Union[str, Path]) -> Tuple[bool, Optional
 # ---------------------------------------------------------------------------
 # Per-repository workspace lock: one makewand code task per repository.
 # The lock file lives in the private state directory, never in the user repo.
-# ---------------------------------------------------------------------------
-
-
-# ---------------------------------------------------------------------------
-# Host-mode transaction: the task-start snapshot is taken before any git init,
-# rollback only removes paths that did not exist before the task, restores
-# tracked files from the baseline commit and pre-existing untracked/ignored
-# files from private backups, and reports success only after verification.
 # ---------------------------------------------------------------------------
 
 

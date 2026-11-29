@@ -41,7 +41,12 @@ DEFAULT_SYSTEM_PROMPTS = {
     )
 }
 
-def apply_agentic_code_output(output: str, cwd: str, repo_trust: str = "trusted") -> List[str]:
+def apply_agentic_code_output(
+    output: str,
+    cwd: str,
+    repo_trust: str = "trusted",
+    require_clean_git: bool = False,
+) -> List[str]:
     """
     Parses LLM code generation output and applies file modifications to cwd.
     Supports:
@@ -53,6 +58,9 @@ def apply_agentic_code_output(output: str, cwd: str, repo_trust: str = "trusted"
     """
     if not output or not cwd or repo_trust == "untrusted":
         return []
+
+    import shutil
+    import tempfile
 
     clean_cwd = os.path.realpath(os.path.abspath(cwd))
     modified: List[str] = []
@@ -70,16 +78,67 @@ def apply_agentic_code_output(output: str, cwd: str, repo_trust: str = "trusted"
             return None
         return norm
 
+    backup_dir: Optional[str] = None
+    from makewand.git_helper import find_git_root, run_git_cmd
+    git_root = find_git_root(clean_cwd)
+    git_root_real = os.path.realpath(git_root) if git_root else None
+
+    def _is_safe_rel_under(base_real: str, p: str) -> Optional[str]:
+        p = p.strip().strip("'\"`*:#")
+        if not p or os.path.isabs(p):
+            return None
+        norm = os.path.normpath(p)
+        parts = Path(norm).parts
+        if ".." in parts or any(part.lower() == ".git" for part in parts):
+            return None
+        full = os.path.realpath(os.path.abspath(os.path.join(base_real, norm)))
+        if not full.startswith(base_real + os.sep) and full != base_real:
+            return None
+        return norm
+
+    def _can_safely_overwrite(rel: str, dest: str, base_real: str) -> bool:
+        """Allow creating new files, or overwriting clean tracked files matching HEAD."""
+        if not os.path.lexists(dest):
+            return True
+        if os.path.islink(dest) or os.path.isdir(dest):
+            return False
+        if git_root_real is None:
+            return not require_clean_git
+        repo_rel = Path(os.path.relpath(os.path.realpath(dest), git_root_real)).as_posix()
+        literal_spec = f":(literal){repo_rel}"
+        rc, ls_out, _ = run_git_cmd(["git", "ls-files", "-v", "--error-unmatch", "--", literal_spec], cwd=git_root_real)
+        if rc != 0 or not ls_out.strip():
+            return False
+        # Reject assume-unchanged (lowercase tag) or skip-worktree ('S') so status cannot be fooled.
+        for ls_line in ls_out.splitlines():
+            tag = ls_line.lstrip()[:1]
+            if tag.islower() or tag.upper() == "S":
+                return False
+        st_rc, st_out, _ = run_git_cmd(["git", "status", "--porcelain", "--", literal_spec], cwd=git_root_real)
+        if st_rc != 0 or (st_out and st_out.strip()):
+            return False
+        return True
+
+    def _backup_existing_file(rel: str, dest: str) -> None:
+        nonlocal backup_dir
+        if not os.path.lexists(dest) or os.path.islink(dest) or os.path.isdir(dest):
+            return
+        if backup_dir is None:
+            backup_dir = tempfile.mkdtemp(prefix="makewand-api-backup-")
+        bak_path = os.path.join(backup_dir, rel)
+        os.makedirs(os.path.dirname(bak_path), exist_ok=True)
+        shutil.copy2(dest, bak_path)
+
     def _safe_write_file(rel: str, content: str) -> bool:
         dest = os.path.join(clean_cwd, rel)
-        if os.path.isdir(dest):
+        if os.path.isdir(dest) or not _can_safely_overwrite(rel, dest, clean_cwd):
             return False
+        _backup_existing_file(rel, dest)
         parent = os.path.dirname(dest)
         os.makedirs(parent, exist_ok=True)
         # Write to a temporary file in the same directory and atomically replace (os.replace).
         # This prevents partial writes on interruption and safely replaces inodes without
         # in-place truncating external hardlinked files (defense against F04).
-        import tempfile
         tmp_path = None
         try:
             with tempfile.NamedTemporaryFile("w", dir=parent, delete=False, encoding="utf-8") as tmp:
@@ -97,27 +156,70 @@ def apply_agentic_code_output(output: str, cwd: str, repo_trust: str = "trusted"
             return False
 
     # 1. First, check for unified diff blocks and apply via git apply if possible
-    diff_blocks = re.findall(r"```(?:diff|patch)?\s*\n(--- [^\n]+\n\+\+\+ [^\n]+\n[\s\S]*?)```", output)
+    diff_blocks = re.findall(r"```(?:diff|patch)?\s*\n((?:diff --git [^\n]+\n)?[\s\S]*?--- [^\n]+\n\+\+\+ [^\n]+\n[\s\S]*?)```", output)
     if diff_blocks:
         # The hardened git path: a git binary outside the workspace, the safe
         # configuration flags, the attributes shield and disabled filter drivers.
-        from makewand.git_helper import run_git_cmd
+        apply_base = git_root_real if git_root_real is not None else clean_cwd
         for diff_text in diff_blocks:
             try:
+                targets: List[str] = []
+                unsafe_diff = False
+                for line in diff_text.splitlines():
+                    candidate_specs: List[Tuple[str, bool]] = []
+                    if line.startswith("+++ ") or line.startswith("--- "):
+                        candidate_specs.append((line[4:].strip(), True))
+                    elif line.startswith("diff --git "):
+                        if '"' in line:
+                            unsafe_diff = True
+                            break
+                        rest = line[len("diff --git "):]
+                        if rest.startswith("a/") and " b/" in rest:
+                            p_len = (len(rest) - 5) // 2
+                            if len(rest) >= 5 and (len(rest) - 5) % 2 == 0 and rest == f"a/{rest[2:2 + p_len]} b/{rest[2:2 + p_len]}":
+                                candidate_specs.append((rest[2:2 + p_len], False))
+                            else:
+                                # Rename/copy or differing paths: rely on rename/copy/---/+++ lines
+                                pass
+                        else:
+                            unsafe_diff = True
+                            break
+                    elif line.startswith(("rename from ", "rename to ", "copy from ", "copy to ")):
+                        candidate_specs.append((line.split(" ", 2)[2].strip(), False))
+                    for spec, strip_ab in candidate_specs:
+                        if spec.startswith('"') or spec.startswith('a/"') or spec.startswith('b/"'):
+                            unsafe_diff = True
+                            break
+                        if spec == "/dev/null":
+                            continue
+                        raw_rel = spec[2:] if (strip_ab and (spec.startswith("a/") or spec.startswith("b/"))) else spec
+                        rel = _is_safe_rel_under(apply_base, raw_rel)
+                        if not rel:
+                            unsafe_diff = True
+                            break
+                        if not _can_safely_overwrite(rel, os.path.join(apply_base, rel), apply_base):
+                            unsafe_diff = True
+                            break
+                        if rel not in targets:
+                            targets.append(rel)
+                    if unsafe_diff:
+                        break
+                if unsafe_diff:
+                    continue
+                for rel in targets:
+                    _backup_existing_file(rel, os.path.join(apply_base, rel))
                 code, _, _ = run_git_cmd(["git", "apply", "--whitespace=nowarn", "-"],
-                                         cwd=clean_cwd, input_data=diff_text.encode("utf-8"))
+                                         cwd=apply_base, input_data=diff_text.encode("utf-8"))
                 if code == 0:
-                    for line in diff_text.splitlines():
-                        if line.startswith("+++ b/"):
-                            rel = _is_safe_rel_path(line[6:].strip())
-                            if rel and rel not in modified:
-                                modified.append(rel)
+                    for rel in targets:
+                        if rel not in modified:
+                            modified.append(rel)
             except Exception:
                 pass
         if modified:
             try:
                 from makewand.linter import auto_format_files
-                auto_format_files(clean_cwd, modified)
+                auto_format_files(apply_base, modified)
             except Exception:
                 pass
             return modified
@@ -456,6 +558,7 @@ def _call_api_chat(
     backoff_factor: float = 0.5,
     repo_trust: str = "trusted",
     readonly: bool = False,
+    apply_changes: bool = False,
 ) -> Tuple[bool, str, Optional[str]]:
     """
     Dispatches a task via API to OpenAI, Anthropic, Gemini, xAI, or Local (Ollama/vLLM).
@@ -487,11 +590,16 @@ def _call_api_chat(
             system_prompt += f"\nTarget working directory: {cwd}"
 
     def _apply_code_if_coder(text: str) -> None:
-        if repo_trust == "untrusted" or readonly:
+        if not apply_changes or repo_trust == "untrusted" or readonly:
             return
         if role == "coder" and cwd and text:
             try:
-                mod_files = apply_agentic_code_output(text, cwd, repo_trust=repo_trust)
+                mod_files = apply_agentic_code_output(
+                    text,
+                    cwd,
+                    repo_trust=repo_trust,
+                    require_clean_git=True,
+                )
                 if mod_files:
                     print(c(f"✔ [{p.upper()} Agentic] 成功提取并落地 {len(mod_files)} 个修改文件: {', '.join(mod_files[:4])}", COLOR_GREEN), file=sys.stderr)
             except Exception:
