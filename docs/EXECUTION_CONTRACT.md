@@ -4,7 +4,6 @@ Go and Python retain their existing public entry points and share a versioned
 execution wire contract, admission ledger and metadata-only event format. The
 canonical fixtures are in `makewand/execution_contract.json`. Python and Go
 tests exercise the same fixtures and share a real ledger across processes.
-`scripts/check_execution_contract.py` is an offline CI and Makefile gate.
 
 ## Outcomes and compatibility
 
@@ -192,8 +191,8 @@ expire; an actual attempt cannot be refunded.
 `--total-timeout` bounds the Python workflow, including verification and review.
 For direct provider commands and `run`, `review`, `race`, `ensemble`, an omitted
 `--timeout` inherits `--total-timeout`. With neither option, the per-call default
-is 300 seconds (900 for ensemble). With both options, the per-call limit is their
-minimum. Run without an explicit total budget uses max(900, 3 * per-stage limit);
+is 1800 seconds. With both options, the per-call limit is their
+minimum. Run without an explicit total budget uses max(1800, 3 * per-stage limit);
 sandbox retains its independent 120-second default.
 The daemon follows the workflow budget with 30 seconds for startup/teardown. Its
 six-hour safety cap bounds abandoned workers while covering three-hour routes.
@@ -212,14 +211,8 @@ with `--judge-reserve-seconds`. This reserves opportunity, not successful review
 
 ## Workflow selection
 
-`--workflow auto|single|pipeline|race` and `--risk auto|low|high` apply to Python
-workflows. Native commands reject these unsupported workflow options explicitly.
-Budget flags apply to both entry points.
-
-`run --workflow race` rejects `--model`, `--stream` and `--local-only` rather than
-silently discarding their constraints. A local-only engineering workflow needs
-an explicit low-risk single policy; unknown or high risk cannot silently enlist
-a cloud reviewer.
+`--workflow auto|single|pipeline` and `--risk auto|low|high` apply to Python
+workflows. Budget flags apply to direct provider commands and `review`.
 
 Unknown risk defaults to a cross-provider pipeline. Prompt keywords alone never
 prove low risk. Trusted callers may provide a complete bounded scope with no
@@ -228,20 +221,7 @@ uses one coder, which also reviews its change in a separate read-only call: no
 independent engine reviews it. It retains the local tests, complete diff and
 artifact binding.
 High-risk work requires distinct-provider review; a high-risk single request is
-invalid. Race contestants must be distinct; unless one is named
-(`run --workflow race --provider X` names contestant A), the race pairs any two
-different enabled, healthy engines among claude, codex, grok, muse and local, and
-agy when it is not known to fail, each slot in its own order of preference. The
-judge must receive the whole judge prompt, and a provider other than both
-contestants is preferred; a judge's pick of its own provider's candidate is
-approved only after a read-only, nonce-bound review by another provider. A
-Winner-Take-All win (the first candidate to pass its tests) needs the same review,
-which asks once more for a missing verdict line; `FAILED` exits 10, a missing
-reviewer or verdict 11. That reviewer follows the judge's rule: the first usable
-engine in the judge order (agy, codex, claude, grok, muse, local) that is neither
-contestant and receives the whole prompt, otherwise the other contestant, never
-the winner's own provider. Missing eligible engines or evidence produces
-`UNVERIFIED`.
+invalid. Missing eligible engines or evidence produces `UNVERIFIED`.
 
 When no enabled engine is usable (each is in an error state, or limited, logged
 out or missing without an API key the API policy lets its adapter relay to; under
