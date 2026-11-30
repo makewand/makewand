@@ -127,9 +127,9 @@ jobs:
           python-version: '3.12'
 
       - name: Install Python test dependencies
-        # Pinned: a new pytest release must not turn CI or a release red
+        # Pinned: a new pytest/ruff/pyyaml release must not turn CI or a release red
         # without a code change. Bump it deliberately (also in prelaunch_gate.sh).
-        run: python3 -m pip install pytest==9.0.2
+        run: python3 -m pip install pytest==9.0.2 ruff==0.9.10 pyyaml==6.0.2
 
       - name: Run Python tests
         # pytest runs every unittest case plus the module-level pytest tests

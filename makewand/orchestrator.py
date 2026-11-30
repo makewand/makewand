@@ -93,7 +93,7 @@ def dispatch_task(
     engine: str,
     prompt: str,
     cwd: Optional[str] = None,
-    timeout: int = 300,
+    timeout: int = 1800,
     tier: str = "standard",
     model: Optional[str] = None,
     effort: Optional[str] = None,
@@ -254,7 +254,7 @@ def _deadline(total_seconds):
     return min(deadline, parent) if parent is not None else deadline
 
 
-def run_review(cwd=None, stream=False, timeout=300, user_prompt=None, output_json=False,
+def run_review(cwd=None, stream=False, timeout=1800, user_prompt=None, output_json=False,
                repo_trust="trusted", local_only=False, base_rev=None, effort=None, engine=None):
     """Independent read-only review of the workspace diff. ``engine`` is a reviewer the
     user forced (--provider): it is the only one asked, and an unusable one is refused
@@ -275,7 +275,7 @@ def run_review(cwd=None, stream=False, timeout=300, user_prompt=None, output_jso
             return code
 
 
-def _run_review_impl(cwd: Optional[str] = None, stream: bool = False, timeout: int = 300, user_prompt: Optional[str] = None, output_json: bool = False, repo_trust: str = "trusted", local_only: bool = False, base_rev: Optional[str] = None, effort: Optional[str] = None, engine: Optional[str] = None) -> int:
+def _run_review_impl(cwd: Optional[str] = None, stream: bool = False, timeout: int = 1800, user_prompt: Optional[str] = None, output_json: bool = False, repo_trust: str = "trusted", local_only: bool = False, base_rev: Optional[str] = None, effort: Optional[str] = None, engine: Optional[str] = None) -> int:
     from makewand.execution_runtime import current_context
     from makewand.execution_contract import EXIT_TIMEOUT
     forced = None if local_only else forced_engine_name(engine)

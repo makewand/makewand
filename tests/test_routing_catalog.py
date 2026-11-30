@@ -75,7 +75,8 @@ class RoutingCatalogTests(unittest.TestCase):
             for difficulty, tier in _LOW_RISK_TIER.items():
                 with self.subTest(task_type=task_type, difficulty=difficulty, risk="low"):
                     pressed = task_type in ("test", "doc") and difficulty != "hard"
-                    self.assertEqual(starting_tier(task_type, difficulty, "low"), 1 if pressed else tier)
+                    expected = 3 if task_type == "review" else (1 if pressed else tier)
+                    self.assertEqual(starting_tier(task_type, difficulty, "low"), expected)
                 with self.subTest(task_type=task_type, difficulty=difficulty, risk="high"):
                     self.assertEqual(starting_tier(task_type, difficulty, "high"), 3)
 
@@ -90,8 +91,8 @@ class RoutingCatalogTests(unittest.TestCase):
             self.assertEqual(starting_tier(task_type, "hard"), 3)
             self.assertEqual(starting_tier(task_type, "mechanical", "high"), 3)
             self.assertEqual(starting_tier(task_type, "normal", "high"), 3)
-        self.assertEqual(starting_tier("review", "mechanical"), 1)
-        self.assertEqual(starting_tier("review", "normal"), 2)
+        self.assertEqual(starting_tier("review", "mechanical"), 3)
+        self.assertEqual(starting_tier("review", "normal"), 3)
         self.assertEqual(starting_tier("review", "hard"), 3)
         self.assertEqual(starting_tier("review", "hard", "low"), 3)
         self.assertEqual(starting_tier("review", "hard", "high"), 3)

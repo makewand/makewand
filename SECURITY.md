@@ -111,11 +111,10 @@ Windows 代码仍在包内，但 v4.0.0 起没有 CI 门禁运行它；原生 Wi
 
 | Version | Supported | Notes |
 | --- | --- | --- |
-| `master` (source install) | Yes | Has every protection this document describes |
-| `v4.0.x` | Yes | Has every protection this document describes |
-| `< v4.0.0` | No | Includes the archived Go server and pipeline, which get no further fixes |
+| `master` (source install via `scripts/install.sh` / `makewand-deploy`) | Yes | Receives all current security fixes |
+| `<= v4.0.0` (including `v3.3.0` releases) | No | Superseded by `master`; no further fixes |
 
-v4.0.x 与 `master` 源码安装包含本文描述的全部保护；更早的版本含已归档的 Go server 和流水线，不再修复。
+仅支持从 `master` 源码安装（`scripts/install.sh` / `makewand-deploy`）；更早的版本与历史 Release 不再提供修复支持。
 
 ## Reporting a Vulnerability
 

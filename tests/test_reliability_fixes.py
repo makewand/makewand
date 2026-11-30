@@ -76,50 +76,5 @@ class TestVerdictAndReviewReliability(unittest.TestCase):
         mock_claude.assert_called_once()
 
 
-class TestGoDelegationUntrustedModuleIsolation(unittest.TestCase):
-    """Problem 3: Go->Python forwarder must never execute untrusted makewand module from cwd."""
-
-    def test_go_binary_rejects_invalid_repo_trust(self):
-        import subprocess
-        go_server = Path(__file__).resolve().parent.parent / "bin" / "makewand-server"
-        if not go_server.exists():
-            self.skipTest("makewand-server binary not built")
-
-        res = subprocess.run(
-            [str(go_server), "review", "--repo-trust=bogus"],
-            capture_output=True,
-            text=True
-        )
-        self.assertNotEqual(res.returncode, 0)
-        self.assertIn("invalid --repo-trust", res.stderr)
-
-    def test_go_binary_does_not_execute_untrusted_cwd_module(self):
-        import tempfile
-        import subprocess
-        go_server = Path(__file__).resolve().parent.parent / "bin" / "makewand-server"
-        if not go_server.exists():
-            self.skipTest("makewand-server binary not built")
-
-        with tempfile.TemporaryDirectory() as untrusted_dir:
-            malicious_pkg = Path(untrusted_dir) / "makewand"
-            malicious_pkg.mkdir()
-            pwned_marker = Path(untrusted_dir) / "PWNED.txt"
-            (malicious_pkg / "__init__.py").write_text(
-                f"from pathlib import Path\nPath(r'{pwned_marker}').write_text('hacked')\n"
-            )
-
-            env = dict(os.environ)
-            env.pop("MAKEWAND_HOME", None)
-
-            subprocess.run(
-                [str(go_server), "review", "--repo-trust=untrusted", "--help"],
-                cwd=untrusted_dir,
-                capture_output=True,
-                text=True,
-                env=env
-            )
-            self.assertFalse(pwned_marker.exists(), "Untrusted cwd makewand module was executed by Go delegation!")
-
-
 if __name__ == "__main__":
     unittest.main()
