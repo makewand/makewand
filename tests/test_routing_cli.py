@@ -603,7 +603,12 @@ class RoutingCliTests(unittest.TestCase):
 
     def test_route_execution_limits_text_and_json(self):
         for task_type in ("review", "test", "research", "doc", "implement"):
-            limits = (1200, 3600, 10800) if task_type == "implement" else (900, 1800, 5400)
+            if task_type == "implement":
+                limits = (1200, 3600, 10800)
+            elif task_type == "review":
+                limits = (5400, 5400, 5400)
+            else:
+                limits = (900, 1800, 5400)
             for difficulty, timeout in zip(("mechanical", "normal", "hard"), limits):
                 with self.subTest(task_type=task_type, difficulty=difficulty):
                     text = self.run_cli("route", task_type, difficulty, "--simple", quota={})

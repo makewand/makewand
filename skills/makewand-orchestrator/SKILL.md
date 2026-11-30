@@ -25,12 +25,12 @@ makewand 将工作交给已登录的编码工具。由调用方负责验收；�
 
 第一次确实需要派发时生成一个随机请求 ID，保存在当前会话；同一用户请求的所有 CLI 始终带同一个 `--request-id <ID>` 和总上限 `--max-model-calls <N>`，并用 `--caller <claude|codex|agy|grok|muse>` 标注发起工具。也可继承 `MAKEWAND_TASK_ID`、`MAKEWAND_MAX_MODEL_CALLS`、`MAKEWAND_CALLER`。不要用项目名或长期会话 ID 合并互不相关的用户请求，不要把 ID 当秘密。
 
-先运行（按风险选档位）：
+先运行（审查默认从第 3 档强档起选，避免使用低档/弱模型漏审）：
 
 ```bash
-# 安全、并发、数据丢失、资金、生产发布：强档
+# 安全、并发、数据丢失、资金、生产发布：强档 + 高风险家族约束
 makewand route review hard --risk high --self <你> --not <实现方> --request-id <ID> --caller <你> --max-model-calls <N>
-# 其他审查用中档：Codex 中档给出结论、打回的比例和高档相近，快约 1 分钟
+# 普通审查同样默认第 3 档强档
 makewand route review normal --self <你> --not <实现方> --request-id <ID> --caller <你> --max-model-calls <N>
 ```
 

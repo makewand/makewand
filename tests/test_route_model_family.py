@@ -28,7 +28,7 @@ CLAUDE_CASES = (
     ("implement", "normal", "low"),
 )
 # gpt-oss-120b-medium is a tier-2 row.
-GPT_CASES = (("review", "normal", "low"), ("implement", "normal", "low"))
+GPT_CASES = (("implement", "normal", "low"), ("research", "normal", "low"))
 
 
 def _task_skips(task_type):

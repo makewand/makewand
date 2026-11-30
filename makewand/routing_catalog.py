@@ -286,7 +286,7 @@ def starting_tier(task_type: str, difficulty: str, risk: str = "low") -> int:
     # test/doc is pressed down only when the work is not hard.
     if task_type in ("test", "doc") and difficulty != "hard":
         tier = _PRESSED_TIER[difficulty]
-    if task_type == "review" and difficulty == "hard":
+    if task_type == "review":
         tier = 3
     # High risk always starts on the strong tier, including pressed task types.
     if risk == "high":
