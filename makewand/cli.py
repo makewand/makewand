@@ -967,7 +967,7 @@ def _main():
         sys.argv[1:] = ["--help"]
 
     common_parser = argparse.ArgumentParser(add_help=False)
-    common_parser.add_argument("-C", "--cwd", dest="cwd", default=None, help="Target working directory (default: current directory)")
+    common_parser.add_argument("-C", "--cwd", "--workdir", dest="cwd", default=None, help="Target working directory (default: current directory)")
     common_parser.add_argument("-f", "-F", "--file", "--prompt-file", dest="prompt_file", default=None, help="Read task prompt from file")
     common_parser.add_argument("--repo-trust", choices=["trusted", "untrusted"], default="trusted", help="Repository trust level: trusted or untrusted")
     common_parser.add_argument("--max-model-calls", type=int, default=None, help="Maximum attempted Makewand model tasks, including retries and reviewers")
@@ -977,7 +977,7 @@ def _main():
     common_parser.add_argument("--effort", "--reasoning-effort", dest="effort", choices=["low", "medium", "high", "xhigh", "max", "ultra"], default=None, help="Set reasoning effort across AI models (low, medium, high, xhigh, max, ultra)")
 
     sub_common_parser = argparse.ArgumentParser(add_help=False)
-    sub_common_parser.add_argument("-C", "--cwd", dest="cwd", default=argparse.SUPPRESS, help="Target working directory (default: current directory)")
+    sub_common_parser.add_argument("-C", "--cwd", "--workdir", dest="cwd", default=argparse.SUPPRESS, help="Target working directory (default: current directory)")
     sub_common_parser.add_argument("-f", "-F", "--file", "--prompt-file", dest="prompt_file", default=argparse.SUPPRESS, help="Read task prompt from file")
     sub_common_parser.add_argument("--repo-trust", choices=["trusted", "untrusted"], default=argparse.SUPPRESS, help="Repository trust level: trusted or untrusted")
     sub_common_parser.add_argument("--max-model-calls", type=int, default=argparse.SUPPRESS, help="Maximum attempted Makewand model tasks")
@@ -1144,7 +1144,8 @@ def _main():
 
     p_mark = subparsers.add_parser("mark", allow_abbrev=False, help="记录一家工具额度受限，到期前排在后面并提醒（不拦截）", parents=[sub_common_parser])
     p_mark.add_argument("provider", metavar="PROVIDER", help="工具名：codex, claude, agy, grok, muse")
-    p_mark.add_argument("duration", metavar="DURATION", help="受限时长，d/h/m/s 组合，如 6h、93h17m、2d、45m")
+    p_mark.add_argument("duration", metavar="DURATION", nargs="?", default=None, help="受限时长，d/h/m/s 组合，如 6h、93h17m、2d、45m；传 0s 或配合 --clear 清除标记")
+    p_mark.add_argument("--clear", action="store_true", default=False, help="清除该工具或模型的额度标记")
     p_mark.add_argument("--reason", default=None, help="受限原因（可选，路由提醒时会显示）")
     p_mark.add_argument("--model", dest="mark_model", default=None, help="只标记这一个模型（提醒并排在后面），同一工具的其他模型不受影响")
 
@@ -1279,6 +1280,13 @@ def _main():
             os.environ["MAKEWAND_TASK_ID"] = args.request_id
         args.request_id = request_id
         args.caller = args.caller or os.environ.get("MAKEWAND_CALLER") or None
+        if args.caller is None:
+            if os.environ.get("CLAUDECODE") or os.environ.get("CLAUDE_CODE_ENTRYPOINT"):
+                args.caller = "claude"
+            elif os.environ.get("CODEX_THREAD_ID") or os.environ.get("CODEX_SANDBOX"):
+                args.caller = "codex"
+            elif os.environ.get("ANTIGRAVITY_AGENT") or os.environ.get("ANTIGRAVITY_CONVERSATION_ID"):
+                args.caller = "agy"
         if args.caller is not None:
             from makewand.outcome_ledger import CALLERS
             if args.caller not in CALLERS:
@@ -1349,6 +1357,12 @@ def _main():
             review_names = []
         review_options = bool(review_names)
         protected_review = high_risk and args.subcommand in PROMPT_COMMANDS and getattr(args, "readonly", False)
+        if (review_options and not protected_review
+                and args.subcommand in PROMPT_COMMANDS and getattr(args, "readonly", False)
+                and review_names == ["review_author"]):
+            print("makewand: 非高风险/复审模式，--review-author 仅作提醒忽略高风险家族强校验", file=sys.stderr)
+            args.review_author = None
+            review_options = False
         if review_options and not protected_review:
             parser.error("审查约束需要提供方命令同时使用 --risk high 和 --readonly")
         if protected_review:

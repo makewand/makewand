@@ -254,7 +254,7 @@ def _names_no_reset(row):
     return row.get("resets_at") in (None, "", "待重置")
 
 
-def hold_after_refusal(provider, entry):
+def hold_after_refusal(provider, entry, *, min_hold=None):
     """How long this refusal holds when it names no reset time.
 
     A pool that refuses again right after its hold ended gets the next longer
@@ -266,6 +266,11 @@ def hold_after_refusal(provider, entry):
     from datetime import datetime
     from makewand import health, usage
     holds = health.UNKNOWN_RESET_HOLDS
+    floor = (
+        min_hold
+        if type(min_hold) is int and (min_hold in holds or min_hold in health.LONG_UNKNOWN_RESET_HOLDS)
+        else holds[0]
+    )
     if not _names_no_reset(entry):
         return holds[0]
     info = health.load_status_cache().get(provider)
@@ -278,17 +283,21 @@ def hold_after_refusal(provider, entry):
                           row["quota_scope"].get("model")) == key), None)
     observed = health._written_at(previous) if previous is not None else None
     if observed is None or not _names_no_reset(previous):
-        return holds[0]
+        return floor
     if any(model_matches(scope.get("model"), canonical_model(provider, model))
            for model in usage.successes_since(provider, observed)):
-        return holds[0]
+        return floor
     last = health.unknown_reset_hold(previous.get("hold_seconds"))
     elapsed = (datetime.now().astimezone() - observed).total_seconds()
     if elapsed < last:
+        if floor > last:
+            return floor
         return None
     if elapsed > last + 24 * 3600:
-        return holds[0]
-    return holds[min(holds.index(last) + 1, len(holds) - 1)]
+        return floor
+    if last not in holds:
+        return max(last, floor)
+    return max(holds[min(holds.index(last) + 1, len(holds) - 1)], floor)
 
 
 def _hold_note(info):

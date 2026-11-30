@@ -965,11 +965,16 @@ def _observed_longer_than(updated_at: str, seconds: float) -> bool:
 # How long a refusal that names no reset time holds. The next step applies only
 # when the same pool refuses again (model_quota.hold_after_refusal).
 UNKNOWN_RESET_HOLDS = (2 * 3600, 6 * 3600, 24 * 3600)
+# Longer known holds explicitly assigned to persistent account/model refusals
+# (e.g. billing verification error: 72h; model not offered / lack access: 7d).
+LONG_UNKNOWN_RESET_HOLDS = (72 * 3600, 7 * 86400)
 
 
 def unknown_reset_hold(hold_seconds: Any) -> int:
     """The stored hold when it is one of the known steps, otherwise the shortest."""
-    if type(hold_seconds) is int and hold_seconds in UNKNOWN_RESET_HOLDS:
+    if type(hold_seconds) is int and (
+        hold_seconds in UNKNOWN_RESET_HOLDS or hold_seconds in LONG_UNKNOWN_RESET_HOLDS
+    ):
         return hold_seconds
     return UNKNOWN_RESET_HOLDS[0]
 
@@ -1286,7 +1291,7 @@ def record_engine_failure(
     save_status_cache({model_name: entry})
 
 
-def record_engine_limit(engine: str, reason: str, resets_at: Optional[str] = None, *, model=None) -> None:
+def record_engine_limit(engine: str, reason: str, resets_at: Optional[str] = None, *, model=None, hold_seconds: Optional[int] = None) -> None:
     """
     Directly writes a live rate-limit/429 status event into the shared status cache.
     Allows immediate cross-session visibility without waiting for periodic polling probes.
@@ -1299,13 +1304,24 @@ def record_engine_limit(engine: str, reason: str, resets_at: Optional[str] = Non
         return
     from makewand.model_quota import hold_after_refusal, refusal
     entry = refusal(model_name, reason, resets_at, model)
+    explicit_hold = (
+        hold_seconds
+        if type(hold_seconds) is int
+        and (hold_seconds in UNKNOWN_RESET_HOLDS or hold_seconds in LONG_UNKNOWN_RESET_HOLDS)
+        else None
+    )
     try:
-        hold = hold_after_refusal(model_name, entry)
+        if explicit_hold is not None:
+            hold = hold_after_refusal(model_name, entry, min_hold=explicit_hold)
+        else:
+            hold = hold_after_refusal(model_name, entry)
     except Exception:
         # The hold is an optimization; the refusal itself must still be recorded.
-        hold = UNKNOWN_RESET_HOLDS[0]
+        hold = explicit_hold or UNKNOWN_RESET_HOLDS[0]
     if hold is None:
         return
+    if explicit_hold is not None and explicit_hold > hold:
+        hold = explicit_hold
     if hold != UNKNOWN_RESET_HOLDS[0]:
         entry["hold_seconds"] = hold
     status_entry = {model_name: dict(entry, quota_limits=[entry])}
