@@ -477,6 +477,15 @@ def select(
         # Without outcomes cheaper candidates are tried more often; a costlier one that keeps
         # passing still overtakes them.
         weight = 1.0 - COST_WEIGHT_SPREAD * (index / (len(rows) - 1)) if len(rows) > 1 else 1.0
+        # Gently demote ultra-slow candidates (e.g. >10 min average) once >=3 samples exist,
+        # so slow models do not outrank much faster strong peers with comparable pass rates.
+        avg_sec = getattr(stats, "avg_seconds", None)
+        sample_count = getattr(stats, "count", 0)
+        if avg_sec is not None and sample_count >= 3:
+            if avg_sec > 600.0:
+                weight *= 0.75
+            elif avg_sec > 420.0:
+                weight *= 0.88
         # Candidates with a reminder come after every candidate without one.
         scored.append((1 if is_self else 0, 1 if note else 0, -(score * weight), index, row, score, is_self))
     scored.sort()

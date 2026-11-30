@@ -65,7 +65,7 @@ BLOCKED_PORTS = frozenset({11434})
 LEGACY_ARTIFACTS_ROOT = Path("/tmp/makewand-artifacts")
 
 _SCRUB_SUFFIXES = ("_API_KEY", "_AUTH_TOKEN", "_BASE_URL", "_MODEL")
-_SCRUB_PREFIXES = ("MAKEWAND_", "LOCAL_MODEL_", "OLLAMA_", "CODEX_")
+_SCRUB_PREFIXES = ("MAKEWAND_", "LOCAL_MODEL_", "OLLAMA_", "CODEX_", "ANTIGRAVITY_", "CLAUDECODE")
 # Proxy settings, compared upper-case: urllib and the provider CLIs honour both
 # cases. Every other "*_PROXY" variable (NODE_USE_ENV_PROXY, npm_config_proxy's
 # https twin, PIP_PROXY, GLOBAL_AGENT_HTTP_PROXY) goes too.

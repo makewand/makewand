@@ -296,12 +296,14 @@ def cmd_route(args) -> None:
         try:
             if author and not_tool and review_family(author) != review_family(not_tool):
                 raise ValueError("代理实现方请用 --review-author 替换 --not，两者同时提供时家族须一致")
-            author = author or not_tool
+            author = author or not_tool or self_tool
             review_policy = ReviewPolicy.from_options(author, excludes, allow_same)
             if simple or getattr(args, "legacy", False) or getattr(args, "route_tier", None) not in (None, 3):
                 raise ValueError("高风险审查需要完整目录和第 3 档")
         except ValueError as error:
             _fail(f"错误：{error}。可用 --not 或 --review-author 指定实现方")
+    elif task_type == "review" and rereview and author and not excludes and not allow_same:
+        not_tool = not_tool or author
     elif author or excludes or allow_same:
         _fail("错误：审查约束需要 route review --risk high")
     from makewand.health import load_status_cache
@@ -701,13 +703,27 @@ def _measured_call(provider, model, request_id, rows, budget_file=None):
 def cmd_mark(args) -> None:
     try:
         provider = _validate_provider(args.provider)
-        seconds = parse_duration(args.duration)
+        raw_duration = getattr(args, "duration", None)
+        clear_flag = bool(getattr(args, "clear", False))
+        norm_duration = raw_duration.strip().lower() if isinstance(raw_duration, str) else None
+        if clear_flag and norm_duration not in (None, "", "0s", "clear"):
+            raise ValueError("--clear 不能与受限时长同时使用")
+        clear_requested = clear_flag or norm_duration in ("0s", "clear")
         reason = getattr(args, "reason", None) or ""
         model = getattr(args, "mark_model", None)
         if model is not None and (not model.strip() or ":" in model):
             raise ValueError(f"invalid model {model!r}")
+        key = f"{provider}:{model.strip()}" if model else provider
+        subject = f"{provider} 的 {model.strip()}" if model else provider
+        if clear_requested:
+            OutcomeLedger().mark(key, 0.0, reason or "cleared")
+            print(f"已清除：{subject} 的额度标记")
+            return
+        if not raw_duration:
+            raise ValueError("请指定受限时长（如 6h），或使用 --clear / 0s 清除标记")
+        seconds = parse_duration(raw_duration)
         until = time.time() + seconds
-        OutcomeLedger().mark(f"{provider}:{model.strip()}" if model else provider, until, reason)
+        OutcomeLedger().mark(key, until, reason)
         when = datetime.fromtimestamp(until).strftime("%m-%d %H:%M")
     except ValueError as error:
         _fail(f"错误：{error}")
@@ -715,7 +731,6 @@ def cmd_mark(args) -> None:
         _fail(f"错误：{_MAX_DURATION_HINT}")
     except OSError as error:
         _fail(f"错误：写入额度标记失败：{error}")
-    subject = f"{provider} 的 {model.strip()}" if model else provider
     print(f"已记录：{subject} 约 {when} 前排在后面（只提醒，不拦截）")
 
 
@@ -740,6 +755,12 @@ def cmd_outcome(args) -> None:
         passed = args.result == "pass"
         details = {}
         verdict = getattr(args, "candidate_verdict", None)
+        failure_kind = getattr(args, "failure_kind", None)
+        if task_type == "review" and not passed and verdict == "fail" and not failure_kind:
+            raise ValueError(
+                "审查有效并打回候选请用 `review pass --candidate-verdict fail`；"
+                "只有在审查工具本身故障（如超时、输出无效、配额/启动失败）时才记 `review fail` 并附 `--failure-kind <类型>`"
+            )
         if verdict is None and task_type == "review":
             # Recorded anyway: a missing verdict must not cost the row or invite made-up timings.
             print("makewand: warning: review outcome without --candidate-verdict; the code verdict "
