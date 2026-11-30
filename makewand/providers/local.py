@@ -427,6 +427,7 @@ def execute_local_task(
     repo_trust: str = "trusted",
     allow_network: bool = True,
     role: str = "coder",
+    apply_changes: bool = False,
     **kwargs
 ) -> Tuple[bool, Optional[str], Optional[str]]:
     """
@@ -440,7 +441,8 @@ def execute_local_task(
     server request options (num_gpu / num_thread) below instead. (If makewand
     ever spawns its own inference child, lower *its* priority via preexec_fn.)
 
-    The endpoint is a chat completion API: it returns text and never edits files.
+    The endpoint is a chat completion API: by default it returns text and never edits files
+    unless apply_changes=True is explicitly passed.
     Callers that need file changes must verify the diff.
     A read-only dispatch (review, judging, question) must rest on the whole prompt:
     it runs on Ollama's native API with a sufficient context window, or on an
@@ -463,7 +465,7 @@ def execute_local_task(
     if readonly and role == "coder":
         # Read-only dispatches (reviews, Q&A) must use the reviewer system prompt.
         role = "reviewer"
-    if not readonly:
+    if not readonly and apply_changes:
         from makewand.config import COLOR_CYAN
         print(c("ℹ️ 本地模型已激活 Agentic 文件解析落盘；返回的代码块将由系统自动写入工作区并参与质量门禁验收。", COLOR_CYAN), file=sys.stderr)
 
@@ -511,6 +513,7 @@ def execute_local_task(
             extra_params=extra_params,
             repo_trust=repo_trust,
             readonly=readonly,
+            apply_changes=apply_changes,
         )
 
         return provider_outcome(result)

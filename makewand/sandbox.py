@@ -487,6 +487,63 @@ SECCOMP_OPT_OUT_ENV = "MAKEWAND_ALLOW_NO_SECCOMP"
 _seccomp_warned: Dict[str, bool] = {"opt_out": False}
 
 
+def _snapshot_git_markers(workspace: str, max_entries: int = 50000) -> Tuple[Dict[str, Tuple[int, int]], bool]:
+    """Lightweight bounded snapshot of .git and .gitmodules entries under workspace."""
+    markers: Dict[str, Tuple[int, int]] = {}
+    root = os.path.abspath(workspace)
+    stack = [root]
+    seen = 0
+    truncated = False
+    while stack and seen < max_entries:
+        cur = stack.pop()
+        try:
+            with os.scandir(cur) as it:
+                for entry in it:
+                    seen += 1
+                    if seen >= max_entries:
+                        truncated = True
+                        break
+                    name = entry.name
+                    if name in (".git", ".gitmodules"):
+                        try:
+                            st = entry.stat(follow_symlinks=False)
+                            rel = os.path.relpath(entry.path, root)
+                            markers[rel] = (getattr(st, "st_mtime_ns", int(st.st_mtime * 1e9)), st.st_size)
+                        except OSError:
+                            truncated = True
+                        if name == ".git":
+                            continue
+                    if entry.is_dir(follow_symlinks=False) and name not in ("node_modules", ".venv", "__pycache__"):
+                        stack.append(entry.path)
+        except OSError:
+            truncated = True
+            continue
+    return markers, truncated
+
+
+def _warn_if_git_markers_changed(workspace: str, before_state: Tuple[Dict[str, Tuple[int, int]], bool]) -> None:
+    before_markers, before_truncated = before_state
+    after_markers, after_truncated = _snapshot_git_markers(workspace)
+    changed = sorted(
+        {
+            *(
+                rel for rel, sig in after_markers.items()
+                if rel not in before_markers or before_markers[rel] != sig
+            ),
+            *(
+                rel for rel in before_markers
+                if rel not in after_markers
+            ),
+        }
+    )
+    if changed:
+        trunc_note = " (partial scan: entry limit or unreadable directory reached)" if (before_truncated or after_truncated) else ""
+        _warn(
+            "⚠️ [Security] Writable sandbox created or modified .git/.gitmodules entries: "
+            f"{', '.join(changed[:10])}{trunc_note}. Inspect before running IDE/git tools."
+        )
+
+
 @contextlib.contextmanager
 def seccomp_filter_context(enabled: bool = True, required: bool = False):
     """
@@ -3131,9 +3188,25 @@ def wrap_bwrap(
 
     workspace_tmpfs_set = set(workspace_tmpfs_masks)
 
-    # In writable sessions, protect all root .git directories AND submodule .git gitfiles from tampering
+    # In writable sessions, protect all root .git directories AND submodule .git gitfiles
+    # (plus gitdir/commondir targets for bare+worktree layouts) from tampering.
     if not readonly:
+        ro_git_targets: Set[str] = set()
+        from makewand.git_helper import _gitfile_target, _git_common_dir
         for gp_str in sorted(git_paths):
+            ro_git_targets.add(gp_str)
+            gp_path = Path(gp_str)
+            try:
+                if gp_path.is_file() and not gp_path.is_symlink():
+                    gitdir = _gitfile_target(gp_path)
+                    if gitdir is not None:
+                        for resolved_target in (gitdir, _git_common_dir(gitdir)):
+                            t_str = _norm(str(resolved_target))
+                            if os.path.exists(t_str) and _is_within(t_str, mount_root):
+                                ro_git_targets.add(t_str)
+            except OSError:
+                pass
+        for gp_str in sorted(ro_git_targets):
             if not _covered_by_norm_set(gp_str, workspace_tmpfs_set):
                 bwrap_cmd.extend(["--ro-bind", gp_str, gp_str])
 
@@ -4094,7 +4167,23 @@ def provider_sandbox_launch(
             exec_cmd = outer_prefix + list(exec_cmd)
             _provider_socket_preflight(exec_cmd, cmd, cwd=cwd, allow_network=allow_network,
                                        pass_fds=pass_fds, seccomp_fd=seccomp_fd)
-            yield ProviderLaunch(list(exec_cmd), pass_fds, True, None, home)
+            scan_root = cwd
+            if repo_root and _is_within(_norm(cwd), _norm(repo_root)):
+                scan_root = repo_root
+            else:
+                try:
+                    from makewand.git_helper import find_git_root
+                    git_root = find_git_root(cwd)
+                    if git_root and _is_within(_norm(cwd), _norm(git_root)):
+                        scan_root = git_root
+                except Exception:
+                    pass
+            before_git = _snapshot_git_markers(scan_root) if not readonly else None
+            try:
+                yield ProviderLaunch(list(exec_cmd), pass_fds, True, None, home)
+            finally:
+                if before_git is not None:
+                    _warn_if_git_markers_changed(scan_root, before_git)
 
 
 def _robust_force_remove_inode_tracked(
@@ -4236,7 +4325,19 @@ def run_in_sandbox(
         except Exception:
             pass
 
-        return run_subprocess(
+        scan_root = workspace
+        if repo_root and _is_within(_norm(workspace), _norm(repo_root)):
+            scan_root = repo_root
+        else:
+            try:
+                from makewand.git_helper import find_git_root
+                git_root = find_git_root(workspace)
+                if git_root and _is_within(_norm(workspace), _norm(git_root)):
+                    scan_root = git_root
+            except Exception:
+                pass
+        before_git_markers = _snapshot_git_markers(scan_root) if not readonly else None
+        result = run_subprocess(
             exec_cmd,
             timeout=timeout,
             cwd=workspace,
@@ -4245,3 +4346,6 @@ def run_in_sandbox(
             print_prefix=print_prefix,
             pass_fds=pass_fds,
         )
+        if before_git_markers is not None:
+            _warn_if_git_markers_changed(scan_root, before_git_markers)
+        return result

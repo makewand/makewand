@@ -276,20 +276,17 @@ def _collect_candidate_files(root: Path) -> List[str]:
     from makewand.sandbox import PROVIDER_WORKER_ENV
     if os.environ.get(PROVIDER_WORKER_ENV) == "1":
         return _walk_candidate_files(root)
-    # 1. Fast path: git ls-files if inside a git repo
+    # 1. Fast path: git ls-files if inside a git repo (via hardened run_git_cmd)
     try:
-        from makewand.git_helper import resolve_safe_git_binary, _sanitize_git_env
-        git_bin = resolve_safe_git_binary(cwd=root)
-        res = subprocess.run(
-            [git_bin, "ls-files", "-z"],
+        from makewand.git_helper import run_git_cmd
+        rc, out, _ = run_git_cmd(
+            ["git", "ls-files", "-z"],
             cwd=str(root),
-            capture_output=True,
-            text=False,
+            binary=True,
             timeout=5,
-            env=_sanitize_git_env(),
         )
-        if res.returncode == 0 and res.stdout:
-            raw_entries = res.stdout.split(b"\x00")
+        if rc == 0 and out:
+            raw_entries = out.split(b"\x00")
             git_files = []
             for entry in raw_entries:
                 if not entry:
