@@ -263,14 +263,24 @@ def execute(request, callback):
     if deadline is not None and deadline <= now:
         return _result(request, "TIMEOUT", error="execution deadline expired before dispatch",
             error_kind="deadline", outcome_known=True)
+    auto_layered = False
     try:
+        if request.budget_file is None and not os.environ.get("MAKEWAND_CALL_BUDGET_FILE"):
+            from makewand import layered_budget, shared_capacity
+            if not layered_budget.enabled() and shared_capacity.policy() is not None:
+                auto_layered = True
+                adhoc_task_id = request.task_id
+                if (not adhoc_task_id or adhoc_task_id == "legacy-task") and not os.environ.get("MAKEWAND_TASK_ID"):
+                    adhoc_task_id = f"adhoc-{uuid.uuid4().hex[:12]}"
+                request = replace(request, budget_file=layered_budget.default_path(), task_id=adhoc_task_id)
         reservation = call_budget.reserve(request.engine, request.tier, request.model, request.readonly,
             lease_id=context.get("lease_id"), task_id=request.task_id, stage=request.stage,
             account_ref=request.account_ref, api_policy=request.api_policy,
             budget_file=request.budget_file, max_model_calls=request.max_model_calls,
             deadline_monotonic=deadline, pending=True,
             wait_for_capacity=context.get("wait_for_capacity", True), working_directory=request.cwd,
-            caller=context.get("caller"), retry_approved=context.get("retry_approved", False))
+            caller=context.get("caller"), retry_approved=context.get("retry_approved", False),
+            _auto_layered=auto_layered)
     except call_budget.BudgetCancelledError as error:
         return _result(request, "CANCELLED", error=str(error), error_kind="cancelled", outcome_known=True)
     except call_budget.BudgetDeadlineError:

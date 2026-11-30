@@ -179,6 +179,42 @@ def validate(state):
             raise ValueError("invalid capacity limits")
 
 
+def sync_lease(attempt, lease):
+    """Best-effort sync of an updated attempt lease (e.g. registered workers) into shared state."""
+    if not attempt or not isinstance(lease, dict):
+        return
+
+    def _apply_sync(timeout_sec: float) -> None:
+        with locked(time.monotonic() + timeout_sec) as (path, state):
+            updated = False
+            for row in state["active"].values():
+                if row.get("kind") == "model" and row.get("attempt") == attempt:
+                    old_lease = row.get("lease") or {}
+                    if old_lease.get("heartbeat_at", 0) > lease.get("heartbeat_at", 0):
+                        continue
+                    merged = copy.deepcopy(lease)
+                    if not merged.get("workers") and old_lease.get("workers"):
+                        live_old = [w for w in old_lease["workers"] if account_leases.alive(w, True)]
+                        if live_old:
+                            merged["workers"] = live_old
+                    row["lease"] = merged
+                    updated = True
+            if updated:
+                save(path, state)
+
+    try:
+        if policy() is None:
+            return
+        _apply_sync(0.5)
+    except Exception:
+        def retry():
+            try:
+                _apply_sync(30.0)
+            except Exception:
+                pass
+        threading.Thread(target=retry, name="makewand-capacity-sync", daemon=True).start()
+
+
 def referenced_attempts():
     """Lock-free atomic snapshot for compaction, which holds a budget lock.
 
@@ -244,6 +280,13 @@ def refresh(state, selected):
         previous = {row["attempt"]: row for row in state["active"].values() if row["kind"] == "model" and row["ledger"] == value}
         try:
             rows, attempts, now = _source_rows(value)
+        except FileNotFoundError:
+            # Reap only when the source ledger was deleted AND the owner is dead,
+            # no worker is alive, and the lease has expired.
+            for old in previous.values():
+                if not _live(old["lease"]):
+                    state["active"].pop(old["id"], None)
+            continue
         except (OSError, ValueError, RuntimeError):
             # Never turn an unreadable active source into a free slot.
             continue

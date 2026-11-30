@@ -73,12 +73,13 @@ def _admission_deadline():
 
 
 @contextmanager
-def _ledger(budget_file=None, max_model_calls=None, lock_deadline=None, migrate=True, admission=False):
+def _ledger(budget_file=None, max_model_calls=None, lock_deadline=None, migrate=True, admission=False, auto_layered=False):
     """Lock, read and validate the ledger. Without migrate, opening it writes nothing:
     a lifetime ledger is not converted and a tighter maximum is not persisted."""
     value = budget_file or os.environ.get("MAKEWAND_CALL_BUDGET_FILE")
     if not value and layered_budget.enabled():
         value = layered_budget.default_path()
+    use_layered = layered_budget.enabled() or auto_layered
     if not value:
         if max_model_calls is not None or os.environ.get("MAKEWAND_MAX_MODEL_CALLS"):
             raise BudgetError("model call maximum requires a shared ledger path")
@@ -113,11 +114,11 @@ def _ledger(budget_file=None, max_model_calls=None, lock_deadline=None, migrate=
             try:
                 ledger_fd = path.open(path.name)
             except FileNotFoundError:
-                limit = int(max_model_calls if max_model_calls is not None else os.environ.get("MAKEWAND_MAX_MODEL_CALLS", "1000" if layered_budget.enabled() else "0"))
-                if limit <= 0 and not layered_budget.enabled():
+                limit = int(max_model_calls if max_model_calls is not None else os.environ.get("MAKEWAND_MAX_MODEL_CALLS", "1000" if use_layered else "0"))
+                if limit <= 0 and not use_layered:
                     raise BudgetError("model call budget requires a positive maximum")
                 data = {"schema": 1, "maximum": limit, "attempts": []}
-                if layered_budget.enabled():
+                if use_layered:
                     layered_budget.initialize(data)
             else:
                 with os.fdopen(ledger_fd, "rb") as stream:
@@ -216,7 +217,8 @@ def _save(path, data):
 def reserve(engine, tier, model=None, readonly=False, *, lease_id=None, task_id=None,
             stage="provider", account_ref=None, api_policy="subscription_only",
             budget_file=None, max_model_calls=None, deadline_monotonic=None, pending=False,
-            wait_for_capacity=True, working_directory=None, caller=None, retry_approved=False):
+            wait_for_capacity=True, working_directory=None, caller=None, retry_approved=False,
+            _auto_layered=False):
     if caller is not None:
         from makewand.outcome_ledger import CALLERS
         if not isinstance(caller, str) or caller not in CALLERS:
@@ -242,7 +244,8 @@ def reserve(engine, tier, model=None, readonly=False, *, lease_id=None, task_id=
             stage=stage, account_ref=account_ref, api_policy=api_policy, budget_file=budget_file,
             max_model_calls=max_model_calls, deadline_monotonic=deadline_monotonic, pending=pending,
             capacity_policy=capacity_policy, ticket_id=ticket_id, wait_until=wait_until, scope=scope,
-            working_directory=working_directory, caller=caller, retry_approved=retry_approved)
+            working_directory=working_directory, caller=caller, retry_approved=retry_approved,
+            _auto_layered=_auto_layered)
     except (ConcurrencyBusyError, BudgetDeadlineError) as error:
         refusal = error
         raise
@@ -318,7 +321,8 @@ def _check_admission_cancelled():
 def _reserve_once(engine, tier, model=None, readonly=False, *, lease_id=None, task_id=None,
             stage="provider", account_ref=None, api_policy="subscription_only",
             budget_file=None, max_model_calls=None, deadline_monotonic=None, pending=False,
-            capacity_gate=None, capacity_policy=None, caller=None, retry_approved=False):
+            capacity_gate=None, capacity_policy=None, caller=None, retry_approved=False,
+            _auto_layered=False):
     attempt, ledger_path, write_attempted = None, None, False
     try:
         deadline_monotonic = _admission_deadline() if deadline_monotonic is None else deadline_monotonic
@@ -326,7 +330,7 @@ def _reserve_once(engine, tier, model=None, readonly=False, *, lease_id=None, ta
         # Reserve. The fixed five-second lock budget bounds settlement; applied
         # here it reported an expired deadline that no caller had set.
         lock_deadline = math.inf if deadline_monotonic is None else deadline_monotonic
-        with _ledger(budget_file, max_model_calls, lock_deadline, admission=True) as (path, data):
+        with _ledger(budget_file, max_model_calls, lock_deadline, admission=True, auto_layered=_auto_layered) as (path, data):
             _check_admission_cancelled()
             if data is None:
                 if capacity_gate is not None:
@@ -587,6 +591,7 @@ def _transition(attempt, release, budget_file, maximum, account_refusal=False):
 def lease_update(attempt, action="heartbeat", pid=None, *, budget_file=None, max_model_calls=None):
     if attempt is None:
         return
+    updated_lease = None
     with _ledger(budget_file, max_model_calls) as (path, data):
         lease = data.get("leases", {}).get(attempt)
         if lease is None:
@@ -614,7 +619,11 @@ def lease_update(attempt, action="heartbeat", pid=None, *, budget_file=None, max
             raise BudgetError("invalid lease update")
         if action == "stopped" and any(e["id"] == attempt and e["status"] == "completed" for e in data["attempts"]):
             account_leases.settle(data, attempt)
+        if action in ("worker", "job_worker", "stopped"):
+            updated_lease = dict(lease)
         _save(path, data)
+    if updated_lease is not None:
+        shared_capacity.sync_lease(attempt, updated_lease)
 
 
 def finish_transport(attempt, *, budget_file=None, max_model_calls=None):
