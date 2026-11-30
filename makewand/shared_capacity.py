@@ -13,6 +13,7 @@ import hashlib
 import json
 import math
 import os
+import stat
 import sys
 import time
 import threading
@@ -34,10 +35,34 @@ MAX_BYTES = 16 * 1024 * 1024
 _tool = contextvars.ContextVar("makewand_capacity_tool", default=None)
 
 
+def _read_readonly_fallback(value):
+    target = accounting_files.canonical_path(value)
+    flags = (os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
+             | getattr(os, "O_NONBLOCK", 0))
+    fd = os.open(str(target), flags)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise ValueError("capacity file must be a regular file")
+        with os.fdopen(fd, "rb") as stream:
+            fd = -1
+            raw = stream.read(MAX_BYTES + 1)
+    finally:
+        if fd >= 0:
+            os.close(fd)
+    if len(raw) > MAX_BYTES:
+        raise ValueError("capacity file exceeds 16 MiB")
+    return json.loads(raw, parse_constant=lambda _: (_ for _ in ()).throw(ValueError("nonfinite capacity number")))
+
+
 def _read(value):
     os.lstat(Path(value).expanduser())  # reads never recreate a missing source directory
-    with accounting_files.pin(value) as path:
-        return _read_pinned(path)
+    try:
+        with accounting_files.pin(value) as path:
+            return _read_pinned(path)
+    except OSError as error:
+        if error.errno not in (errno.EROFS, errno.EACCES, errno.EPERM):
+            raise
+        return _read_readonly_fallback(value)
 
 
 def _read_pinned(path):

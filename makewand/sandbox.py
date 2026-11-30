@@ -2557,9 +2557,9 @@ class ProviderHome:
                 if os.path.islink(p):
                     _target = os.path.realpath(p)
                     if os.path.exists(_target):
-                        args.extend(["--ro-bind", _target, p])
+                        args.extend(["--ro-bind-try", _target, p])
                 elif os.path.exists(p):
-                    args.extend(["--ro-bind", p, p])
+                    args.extend(["--ro-bind-try", p, p])
                 _write_agy_sanitized_settings(priv, real)
                 dst = os.path.join(priv, sub)
                 args.extend(["--ro-bind", dst, p])

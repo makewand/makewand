@@ -110,6 +110,11 @@ def model_process_failure(engine, code, output, stderr=None, exception=None, rea
     if status is None and is_process_timeout(exception):
         status = "TIMEOUT"  # compatibility with runner fixtures/older callers
     status = status or "UNKNOWN"
+    if getattr(exception, "sandbox_startup", False):
+        return ExecutionResult(
+            False, output, str(exception), status="FAILED", engine=engine,
+            readonly=readonly, outcome_known=True, error_kind="sandbox_startup",
+        )
     # Keep useful stderr on generic exits without treating its text as proof of
     # remote completion. Timeout/spawn evidence takes precedence over stderr.
     memory_kill = getattr(exception, "memory_kill", None)
@@ -136,6 +141,70 @@ def killed_for_memory(code, error):
     such a run is not read as a refusal. A run that went on after a child was killed and ended
     with its own exit code is classified as usual."""
     return bool(getattr(error, "memory_kill", None)) and (code < 0 or code in (128 + signal.SIGKILL, 128 + signal.SIGTERM))
+
+
+_SANDBOX_WRAPPER_BINS = frozenset({"systemd-run", "prlimit", "nice", "ionice"})
+
+
+def _is_bwrap_command(cmd) -> bool:
+    """True when cmd invokes bubblewrap (bwrap) directly or under trusted resource-limit wrappers."""
+    if not isinstance(cmd, (list, tuple)) or not cmd:
+        return False
+    idx = 0
+    n = len(cmd)
+    while idx < n:
+        name = os.path.basename(str(cmd[idx]))
+        if name == "bwrap":
+            return "--" in (str(arg) for arg in cmd[idx + 1:])
+        if name not in _SANDBOX_WRAPPER_BINS:
+            return False
+        idx += 1
+        if name in ("systemd-run", "prlimit"):
+            # Skip wrapper flags until '--' separating wrapper from the wrapped command.
+            while idx < n and str(cmd[idx]) != "--":
+                idx += 1
+            if idx >= n:
+                return False
+            idx += 1  # consume '--'
+        elif name == "nice":
+            while idx < n and str(cmd[idx]).startswith("-"):
+                tok = str(cmd[idx])
+                idx += 1
+                if tok in ("-n", "--adjustment") and idx < n:
+                    idx += 1
+        elif name == "ionice":
+            while idx < n and str(cmd[idx]).startswith("-"):
+                tok = str(cmd[idx])
+                idx += 1
+                if tok in ("-c", "-n", "--class", "--classdata") and idx < n:
+                    idx += 1
+    return False
+
+
+_BWRAP_PREEXEC_PREFIXES = (
+    "bwrap: Can't ",
+    "bwrap: setting up uid map",
+    "bwrap: No permissions",
+    "bwrap: execvp ",
+    "bwrap: Creating new namespace failed",
+)
+
+
+def _bwrap_startup_error(cmd, ret, merge_stderr, stdout_bytes, stderr_bytes):
+    """Return a typed sandbox-startup ProcessExecutionError when bwrap itself failed before exec."""
+    if ret != 1 or merge_stderr or not _is_bwrap_command(cmd):
+        return None
+    if stdout_bytes:
+        return None
+    err_text = stderr_bytes.decode("utf-8", errors="replace").strip()
+    lines = [line.strip() for line in err_text.splitlines() if line.strip()]
+    if (1 <= len(lines) <= 3
+            and all(line.startswith("bwrap: ") for line in lines)
+            and any(line.startswith(_BWRAP_PREEXEC_PREFIXES) for line in lines)):
+        err = ProcessExecutionError(err_text, "FAILED")
+        err.sandbox_startup = True
+        return err
+    return None
 
 
 def _with_memory_kill(error, cmd, ret):
@@ -557,7 +626,9 @@ def run_subprocess(
                     if display_proc is not None and not display_queue:
                         close_pipe(display_proc.stdin)
                     if display_proc is None or display_proc.poll() is not None:
-                        error = ProcessExecutionError(f"Command returned exit code {ret}", "UNKNOWN") if ret else None
+                        error = _bwrap_startup_error(cmd, ret, merge_stderr, captured["stdout"], captured["stderr"]) if ret else None
+                        if error is None and ret:
+                            error = ProcessExecutionError(f"Command returned exit code {ret}", "UNKNOWN")
                         if ret:
                             error = _with_memory_kill(error, cmd, ret)
                         return result(ret, error)
