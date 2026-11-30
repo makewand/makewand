@@ -15,16 +15,26 @@ def compact(data):
     capacity_checked, capacity_refs = False, None
     for entry in data["attempts"]:
         finished = entry.get("finished_at")
+        started = entry.get("started_at")
+        dead_started = False
         # Old Go completions recorded start + elapsed monotonic seconds.
         # Start alone cannot date a long-running job's settlement; records
         # without that proof begin retention on upgrade.
         if entry.get("status") in ("completed", "released") and finished is None:
-            started, elapsed = entry.get("started_at"), entry.get("seconds")
+            elapsed = entry.get("seconds")
             dated = (entry["status"] == "completed" and
                      all(type(v) in (int, float) and math.isfinite(v) and v >= 0
                          for v in (started, elapsed)))
             finished = entry["finished_at"] = started + elapsed if dated else now
-        expired = (entry.get("status") in ("completed", "released") and entry["id"] not in leases
+        elif entry.get("status") == "started" and entry.get("lease_reaped") is True and entry["id"] not in leases:
+            # A started attempt whose owner died and lease was already reaped can never
+            # settle; begin retention when first observed after reaping and archive
+            # without refunding its call charge.
+            if finished is None:
+                finished = entry["finished_at"] = now
+            dead_started = True
+        expired = ((entry.get("status") in ("completed", "released") or dead_started)
+                   and entry["id"] not in leases
                    and type(finished) in (int, float) and math.isfinite(finished)
                    and 0 <= finished < cutoff)
         if expired:

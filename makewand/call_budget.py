@@ -9,6 +9,7 @@ import math
 import errno
 import os
 import re
+import stat
 import threading
 import time
 import uuid
@@ -507,26 +508,54 @@ def request_budget(request_id, maximum=None, budget_file=None):
     value = budget_file or os.environ.get("MAKEWAND_CALL_BUDGET_FILE") or layered_budget.default_path()
     if not os.path.exists(value):
         raise BudgetError("request budget does not exist; no calls have been admitted")
+    def _format_request_budget(data, path_obj=None):
+        counter = data.get("scopes", {}).get("tasks", {}).get(request_id)
+        if counter is None:
+            # Sessions asked this before their first dispatch about 36 times (10-21..11-29) and retried.
+            raise BudgetError(
+                f"request ID is not present in the shared ledger：账本 {value} 里这个请求还没有放行过调用，"
+                "没有可查或可调的上限。上限在第一次派发时按 --max-model-calls 建立（带 --request-id 时默认 3），"
+                "之后才能用 budget request 查看或调整；派发时用了 --call-budget-file 的，这里也要带同一个；"
+                "也请核对请求 ID 的拼写")
+        before = counter["maximum"]
+        if maximum is not None:
+            counter["maximum"] = maximum
+            _save(path_obj, data)
+        reserved = sum(hold["remaining"] for hold in _active_holds(data).values()
+                       if ["tasks", request_id] in hold.get("scopes", []))
+        return {"request_id": request_id, "maximum": counter["maximum"], "previous_maximum": before,
+                "used": counter["used"], "reserved": reserved,
+                "remaining": max(0, counter["maximum"] - counter["used"] - reserved),
+                "applied": maximum is not None, "path": str(value)}
+
     try:
-        with _ledger(value, migrate=False) as (path, data):
-            counter = data.get("scopes", {}).get("tasks", {}).get(request_id)
-            if counter is None:
-                # Sessions asked this before their first dispatch about 36 times (10-21..11-29) and retried.
-                raise BudgetError(
-                    f"request ID is not present in the shared ledger：账本 {value} 里这个请求还没有放行过调用，"
-                    "没有可查或可调的上限。上限在第一次派发时按 --max-model-calls 建立（带 --request-id 时默认 3），"
-                    "之后才能用 budget request 查看或调整；派发时用了 --call-budget-file 的，这里也要带同一个；"
-                    "也请核对请求 ID 的拼写")
-            before = counter["maximum"]
-            if maximum is not None:
-                counter["maximum"] = maximum
-                _save(path, data)
-            reserved = sum(hold["remaining"] for hold in _active_holds(data).values()
-                           if ["tasks", request_id] in hold.get("scopes", []))
-            return {"request_id": request_id, "maximum": counter["maximum"], "previous_maximum": before,
-                    "used": counter["used"], "reserved": reserved,
-                    "remaining": max(0, counter["maximum"] - counter["used"] - reserved),
-                    "applied": maximum is not None, "path": str(value)}
+        try:
+            with _ledger(value, migrate=False) as (path, data):
+                return _format_request_budget(data, path)
+        except OSError as lock_err:
+            if maximum is not None or lock_err.errno not in (errno.EROFS, errno.EACCES, errno.EPERM):
+                raise
+            # Read-only sandbox fallback for pure inspection queries (`budget request` without `--set-limit`).
+            # Open read-only without calling accounting_files._private() (which runs fchmod and fails on EROFS).
+            target = accounting_files.canonical_path(value)
+            flags = (os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
+                     | getattr(os, "O_NONBLOCK", 0))
+            fd = os.open(str(target), flags)
+            try:
+                if not stat.S_ISREG(os.fstat(fd).st_mode):
+                    raise BudgetError("model call budget ledger must be a regular file")
+                with os.fdopen(fd, "rb") as stream:
+                    fd = -1
+                    raw = stream.read(MAX_LEDGER_BYTES + 1)
+                    if len(raw) > MAX_LEDGER_BYTES:
+                        raise BudgetError("model call budget ledger exceeds 16 MiB")
+            finally:
+                if fd >= 0:
+                    os.close(fd)
+            data = json.loads(raw.decode("utf-8"), parse_constant=_reject_nonfinite_json)
+            _validate(data)
+            ledger_compaction.compact(data)
+            return _format_request_budget(data)
     except BudgetError:
         raise
     except (OSError, ValueError, KeyError, TypeError, RuntimeError) as error:

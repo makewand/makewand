@@ -206,8 +206,9 @@ def _normalize(request, value, elapsed_ms, attempt):
 def execute(request, callback):
     """Admit one dispatch and call callback(effective_timeout_seconds) once.
 
-    Exceptions after admission have an unknown remote outcome. No reservation
-    is refunded and this function never retries the callback.
+    Exceptions after admission have an unknown remote outcome. Reservations are
+    only refunded for trusted pre-launch refusals (account/quota/startup_environment
+    before provider invocation); this function never retries the callback.
     """
     if not isinstance(request, ExecutionRequest):
         raise TypeError("execute requires an ExecutionRequest")
@@ -361,14 +362,15 @@ def execute(request, callback):
                     result = _result(request, "UNKNOWN", error="provider outcome unavailable after dispatch", attempt_id=attempt,
                         duration_ms=max(0, int((time.monotonic() - started) * 1000)), error_kind="provider_exception", outcome_known=False)
             invocation = current_context()["_provider_invocation"]
-            if (invocation.account_refused or invocation.preflight_refused) and not invocation.used:
+            startup_unlaunched = (not invocation.used and result.error_kind == "startup_environment")
+            if (invocation.account_refused or invocation.preflight_refused or startup_unlaunched) and not invocation.used:
                 try:
                     call_budget.reject_unlaunched(reservation, budget_file=request.budget_file,
                                                   max_model_calls=request.max_model_calls)
                     if invocation.account_refused:
                         result = _result(request, "INVALID_REQUEST", error="selected login changed before launch",
                                          attempt_id=attempt, error_kind="account_configuration", outcome_known=True)
-                    else:
+                    elif invocation.preflight_refused:
                         result = _result(request, "FAILED", error=result.error,
                                          attempt_id=attempt, error_kind="quota_preflight", outcome_known=True)
                 except (OSError, RuntimeError, ValueError):

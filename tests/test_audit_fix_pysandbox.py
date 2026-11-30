@@ -255,9 +255,16 @@ class TestH3HostStateNeverWritable(unittest.TestCase):
                             self.assertTrue(srcs[0].startswith(session_home.private_dir + os.sep))
                         self.assertEqual(stat.S_IMODE(os.stat(session_home.private_dir).st_mode), 0o700)
                         # protected entries that exist on the host are read-only binds
+                        ro_binds = _pairs(cmd, "--ro-bind")
+                        ro_try_binds = _pairs(cmd, "--ro-bind-try")
                         for root_rel, sub, _k, _p in PROVIDER_PROFILES[name].get("protected", [])[:2]:
                             p = str(home / root_rel / sub)
-                            self.assertIn((p, p), _pairs(cmd, "--ro-bind"))
+                            if name == "agy" and sub in sandbox.AGY_SETTINGS_RELS:
+                                # Shadowed immediately by a hard --ro-bind of the sanitized copy.
+                                self.assertIn((p, p), ro_binds + ro_try_binds)
+                                self.assertTrue(any(dst == p and src != p for src, dst in ro_binds))
+                            else:
+                                self.assertIn((p, p), ro_binds)
                     finally:
                         session_home.finalize(write_back=False)
                     self.assertFalse(os.path.exists(session_home.private_dir or ""))
