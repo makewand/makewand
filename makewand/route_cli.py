@@ -288,6 +288,7 @@ def cmd_route(args) -> None:
     if rereview and task_type != "review":
         _fail("错误：--rereview 只用于 route review（复审轮）")
     review_policy = None
+    exclude_families = frozenset()
     author = getattr(args, "review_author", None)
     excludes = getattr(args, "exclude_review_family", [])
     allow_same = bool(getattr(args, "allow_same_family_review", False))
@@ -302,8 +303,14 @@ def cmd_route(args) -> None:
                 raise ValueError("高风险审查需要完整目录和第 3 档")
         except ValueError as error:
             _fail(f"错误：{error}。可用 --not 或 --review-author 指定实现方")
-    elif task_type == "review" and rereview and author and not excludes and not allow_same:
-        not_tool = not_tool or author
+    elif task_type == "review" and rereview and not allow_same and (author or excludes):
+        from makewand.review_policy import review_family
+        try:
+            exclude_families = frozenset(review_family(name) for name in excludes)
+        except ValueError as error:
+            _fail(f"错误：{error}")
+        if author:
+            not_tool = not_tool or author
     elif author or excludes or allow_same:
         _fail("错误：审查约束需要 route review --risk high")
     from makewand.health import load_status_cache
@@ -328,6 +335,7 @@ def cmd_route(args) -> None:
         retry_approved=retry_approved,
         status_reader=load_status_cache,
         rereview=rereview,
+        exclude_families=exclude_families,
     )
     try:
         try:
@@ -668,8 +676,14 @@ def _measured_call(provider, model, request_id, rows, budget_file=None):
     used = counter.get("used") if isinstance(counter, dict) else None
     if isinstance(used, bool) or not isinstance(used, int) or used != len(calls):
         return None
+    def _is_reaped_dead(entry):
+        return entry.get("status") == "started" and entry.get("lease_reaped") is True
+
     mine = [entry for entry in calls if entry.get("engine") == provider]
-    if not mine or any(entry.get("status") != "completed" for entry in mine):
+    if not mine or any(entry.get("status") != "completed" and not _is_reaped_dead(entry) for entry in mine):
+        return None
+    completed = [entry for entry in mine if entry.get("status") == "completed"]
+    if not completed:
         return None
     recorded = [row for row in rows or ()
                 if isinstance(row, dict) and row.get("request_id") == request_id and row.get("provider") == provider]
@@ -677,20 +691,28 @@ def _measured_call(provider, model, request_id, rows, budget_file=None):
     def moment(value):
         return value if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) else None
 
+    wanted = model.strip() if isinstance(model, str) and model.strip() else None
     if not recorded:
-        if len(mine) != 1:
+        candidates = completed
+        if len(candidates) > 1 and wanted is not None:
+            candidates = [e for e in candidates
+                          if isinstance(e.get("requested_model"), str) and e["requested_model"].strip() == wanted]
+        if len(candidates) != 1:
             return None
-        call = mine[0]
+        call = candidates[0]
     else:
         newest = [moment(row.get("ts")) for row in recorded]
-        started = [moment(entry.get("started_at")) for entry in mine]
+        started = [moment(entry.get("started_at")) for entry in completed]
         if None in newest or None in started:
             return None
-        later = [entry for entry, start in zip(mine, started) if start > max(newest)]
-        if len(later) != 1 or len(mine) - 1 != len(recorded):
+        later = [entry for entry, start in zip(completed, started) if start > max(newest)]
+        if len(later) > 1 and wanted is not None:
+            later = [e for e in later
+                     if isinstance(e.get("requested_model"), str) and e["requested_model"].strip() == wanted]
+        dead_count = sum(1 for entry in mine if _is_reaped_dead(entry))
+        if len(later) != 1 or not (len(completed) - 1 <= len(recorded) <= len(completed) - 1 + dead_count):
             return None
         call = later[0]
-    wanted = model.strip() if isinstance(model, str) and model.strip() else None
     asked = call.get("requested_model")
     if wanted is not None and not (isinstance(asked, str) and asked.strip() == wanted):
         return None

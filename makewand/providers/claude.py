@@ -205,8 +205,9 @@ def execute_claude_task(
 
     is_limited, reason, resets = parse_claude_quota(out, err if apart else None)
     if is_limited:
-        from makewand.health import record_engine_limit
-        record_engine_limit("claude", reason, resets, model=target_model)
+        from makewand.health import find_cli_messages, record_engine_limit
+        whole_subscription = "quota" in find_cli_messages("claude", ("quota",), out, err if apart else None)
+        record_engine_limit("claude", reason, resets, model=None if whole_subscription else target_model)
         if relay.available:
             return relay(f"[Makewand -> Claude] 订阅触发限流 ({reason})，无缝切换为 Anthropic API Key 模式接力执行...", cwd=cwd)
         return False, None, relay.unavailable(f"Claude Code 执行中触发额度限制: {reason}", "可配置 ANTHROPIC_API_KEY 实现自动接力")
