@@ -290,6 +290,7 @@ def select(
     status_reader=None,
     review_policy=None,
     rereview: bool = False,
+    exclude_families=None,
 ) -> RouteResult:
     """选择这一档要派的候选。
 
@@ -319,8 +320,28 @@ def select(
         if discovered is None:
             discovered = _load_discovered_efforts(strict_catalogs=True) if review_policy is not None else _load_discovered_efforts()
         rows = candidates(tier, full=True, include_legacy=include_legacy, discovered=discovered)
+        if task_type == "review" and rereview and review_policy is None and not include_legacy and tier >= 3:
+            from makewand.review_policy import HIGH_EFFORTS, review_model_identity
+            high_rows = [r for r in rows if not r.effort or r.effort in HIGH_EFFORTS]
+            newest_ver = {}
+            identities = []
+            for r in high_rows:
+                ident = review_model_identity(r.provider, r.model)
+                identities.append((r, ident))
+                if ident and ident.version and ident.version != (0, 0, 0):
+                    g = (r.provider, ident.family, ident.series)
+                    newest_ver[g] = max(newest_ver.get(g, ident.version), ident.version)
+            filtered = [
+                r for r, ident in identities
+                if not ident or not ident.version or ident.version == (0, 0, 0)
+                or ident.version == newest_ver[(r.provider, ident.family, ident.series)]
+            ]
+            if filtered:
+                rows = filtered
     else:
         rows = candidates(tier)
+
+    excluded_fams = frozenset(exclude_families) if exclude_families else frozenset()
 
     verified_models = None
     if review_policy is not None:
@@ -390,6 +411,11 @@ def select(
             note = (_mark_reason(marks.get(row.provider), moment)
                     or _stored_refusal(row.provider, _row_model(row), cached_status.get(row.provider, {}))
                     or _model_mark_reason(marks, row.provider, _row_model(row), moment))
+        if not reason and review_policy is None and excluded_fams:
+            from makewand.review_policy import review_model_family
+            if review_model_family(row.provider, row.model) in excluded_fams:
+                reason = "模型家族已排除"
+                note = None
         if not reason and review_policy is not None:
             # The high-risk list stays the verified strong tier. A direct dispatch of
             # another model is not refused, only reminded (review_policy.review_currency_reminder).

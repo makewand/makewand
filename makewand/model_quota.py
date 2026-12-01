@@ -423,6 +423,11 @@ def official_quota_reason(provider, model=None, *, quota=None, policy=None):
             continue
         minutes = window.get("window_minutes")
         if used >= 100 or reserve and health._quota_remaining(used) < reserve:
+            if not window.get("model"):
+                return (
+                    f"整个 {provider} 账号的{minutes or '未知'}分钟额度窗口已达保护阈值"
+                    f"（已用 {used:g}%），换同家其他型号也不可用，请改派其他提供方"
+                )
             return f"当前账号/模型的{minutes or '未知'}分钟额度窗口已达保护阈值（已用 {used:g}%）"
         if minutes == 10080 and weekly is not None and used >= weekly:
             return f"周额度已用 {used:g}%，达到阈值 {weekly:g}%"

@@ -502,7 +502,7 @@ def request_budget(request_id, maximum=None, budget_file=None):
     if maximum is not None and inherited_limit is not None:
         try:
             if maximum > int(inherited_limit):
-                raise BudgetError("cannot raise an inherited request maximum")
+                raise BudgetError("cannot raise an inherited request maximum (MAKEWAND_MAX_MODEL_CALLS is set in environment)")
         except ValueError as error:
             raise BudgetError("invalid inherited request maximum") from error
     value = budget_file or os.environ.get("MAKEWAND_CALL_BUDGET_FILE") or layered_budget.default_path()
