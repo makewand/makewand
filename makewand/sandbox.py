@@ -1578,11 +1578,6 @@ def _claude_setup_token_login(token: str) -> bytes:
         "scopes": ["user:inference"]}}) + "\n").encode("ascii")
 
 
-def _codex_api_key_login(api_key: str) -> bytes:
-    """The private auth.json of a Codex free-API relay run: detached API key, never written back."""
-    return (json.dumps({"auth_mode": "apikey", "OPENAI_API_KEY": api_key}, indent=2) + "\n").encode("utf-8")
-
-
 def _mirror_credential_backup(host_p: str, backup: str) -> None:
     """
     Copies the host credential file into makewand's backup (credential_backups)
@@ -2284,8 +2279,7 @@ class ProviderHome:
     private directory. Use provider_home_session().
     """
 
-    def __init__(self, provider: str, user_home: Optional[str] = None, project_paths: Sequence[str] = (),
-                 *, codex_api_key: Optional[str] = None):
+    def __init__(self, provider: str, user_home: Optional[str] = None, project_paths: Sequence[str] = ()):
         p = (provider or "").lower().strip()
         self.provider = "agy" if p == "gemini" else p
         self.user_home = _norm(user_home or str(Path.home()))
@@ -2297,7 +2291,6 @@ class ProviderHome:
         self.credentials: List[_CredentialCopy] = []
         self.identity_file: Optional[Tuple[str, str]] = None
         self.setup_token: Optional[str] = None  # _claude_setup_token: replaces the copy of the login
-        self.codex_api_key: Optional[str] = codex_api_key if (self.provider == "codex" and codex_api_key) else None
         self._materialized = False
         self._lock = threading.Lock()
         self._private_roots: Dict[str, str] = {}
@@ -2392,12 +2385,6 @@ class ProviderHome:
         self.credentials.append(_CredentialCopy(private_root=priv_root, rel=rel, host_path=host_path,
                                                 initial_digest=None, detached=True))
 
-    def _codex_api_key_login_file(self, priv_root: str, rel: str, host_path: str) -> None:
-        """Puts the detached Codex free-API auth.json into private_dir without touching host auth."""
-        self._write_private(priv_root, rel, _codex_api_key_login(self.codex_api_key or ""))
-        self.credentials.append(_CredentialCopy(private_root=priv_root, rel=rel, host_path=host_path,
-                                                initial_digest=None, detached=True))
-
     def _credential_source(self, host_p: str, found: Optional[Tuple[bytes, int]], priv_root: str, rel: str,
                            backup_rel: Optional[str]) -> Tuple[str, Optional[Tuple[bytes, int]], bool]:
         """
@@ -2445,7 +2432,7 @@ class ProviderHome:
             return
         priv = self._private_root(idx)
         self._private_roots[root_rel] = priv
-        if self.provider == "codex" and not self.codex_api_key:
+        if self.provider == "codex":
             # Also observe a login created in an initially empty private root.
             self.identity_file = (priv, "auth.json")
         args.extend(["--bind", priv, root_path])
@@ -2466,9 +2453,6 @@ class ProviderHome:
         for rel in rels:
             if self.setup_token:
                 self._setup_token_login(priv, rel, os.path.join(root_path, rel))
-                continue
-            if self.codex_api_key:
-                self._codex_api_key_login_file(priv, rel, os.path.join(root_path, rel))
                 continue
             # makewand's backup of a credential (credential_backups) stands in
             # for the missing host file here too.
@@ -2500,7 +2484,7 @@ class ProviderHome:
                 from makewand.account_identity import verify_credential_copy
                 for kind in ("credentials", "seed"):
                     for e_root, rel in profile.get(kind, []):
-                        if e_root == root_rel and not (kind == "credentials" and (self.setup_token or self.codex_api_key)):
+                        if e_root == root_rel and not (kind == "credentials" and self.setup_token):
                             verify_credential_copy(os.path.join(root_path, rel), None)
                 # Never create or expose a missing provider root on the host.
                 if absent_root_ok is None or absent_root_ok(root_path):
@@ -2524,9 +2508,6 @@ class ProviderHome:
                     if kind == "credentials" and self.setup_token:
                         # The interactive login itself never enters the sandbox.
                         self._setup_token_login(priv, rel, host_p)
-                        continue
-                    if kind == "credentials" and self.codex_api_key:
-                        self._codex_api_key_login_file(priv, rel, host_p)
                         continue
                     found = self._copy_in(host_p, priv, rel)
                     if kind == "credentials":
@@ -2717,7 +2698,7 @@ class ProviderHome:
     def finalize(self, write_back: bool = True) -> None:
         with self._lock:
             try:
-                if self._materialized and not self.codex_api_key:
+                if self._materialized:
                     from makewand.execution_runtime import current_context
                     evidence = current_context().get("_evidence")
                     if evidence is not None:
@@ -2760,10 +2741,9 @@ def _orphan_provider_home(p_name: str, user_home: str) -> ProviderHome:
 
 
 @contextmanager
-def provider_home_session(provider_name: str, project_paths: Sequence[str] = (),
-                          *, codex_api_key: Optional[str] = None):
+def provider_home_session(provider_name: str, project_paths: Sequence[str] = ()):
     """Yields a ProviderHome for one sandboxed provider run (pass it to wrap_bwrap)."""
-    home = ProviderHome(provider_name, None, project_paths, codex_api_key=codex_api_key)
+    home = ProviderHome(provider_name, None, project_paths)
     try:
         yield home
     finally:
@@ -3425,8 +3405,7 @@ def wrap_bwrap(
                 bwrap_cmd.extend(["--setenv", "CLAUDE_CONFIG_DIR",
                                   _norm(os.path.expanduser(os.environ["CLAUDE_CONFIG_DIR"]))])
         elif p_name == "codex":
-            if not (provider_home is not None and provider_home.codex_api_key):
-                SAFE_PASSTHROUGH_ENVS.extend(["OPENAI_API_KEY", "CODEX_API_KEY"])
+            SAFE_PASSTHROUGH_ENVS.extend(["OPENAI_API_KEY", "CODEX_API_KEY"])
             if os.environ.get("CODEX_HOME"):
                 bwrap_cmd.extend(["--setenv", "CODEX_HOME",
                                   _norm(os.path.expanduser(os.environ["CODEX_HOME"]))])
@@ -3459,9 +3438,6 @@ def wrap_bwrap(
     if extra_env:
         for k, v in extra_env.items():
             bwrap_cmd.extend(["--setenv", str(k), str(v)])
-
-    if is_provider and p_name == "codex" and provider_home is not None and provider_home.codex_api_key:
-        bwrap_cmd.extend(["--unsetenv", "OPENAI_API_KEY", "--unsetenv", "CODEX_API_KEY"])
 
     if not allow_network:
         bwrap_cmd.append("--unshare-net")
@@ -4104,7 +4080,6 @@ def provider_sandbox_launch(
     host_auth_source: Optional[str] = None,
     apply_limits: bool = True,
     command_prefix: Sequence[str] = (),
-    codex_api_key: Optional[str] = None,
 ):
     """
     Single launch path for provider CLIs. With bwrap: mandatory seccomp, private
@@ -4120,8 +4095,6 @@ def provider_sandbox_launch(
     launch_env.update(extra_env or {})
     outer_prefix = list(command_prefix)
     if not is_bwrap_available():
-        if codex_api_key:
-            raise SandboxUnavailableError("Codex 免费 API 接力强制要求 Bubblewrap 沙箱隔离，拒绝在宿主直接执行 (fail closed)")
         if _is_agy_provider(provider) and not _agy_host_credits_disabled():
             raise SandboxUnavailableError(_agy_no_sandbox_credits_message())
         source = authorize_unsandboxed_launch(provider, cmd, cwd, readonly, repo_trust, host_auth_source)
@@ -4175,7 +4148,7 @@ def provider_sandbox_launch(
         # Never point agy away from the sanitized ~/.gemini settings.
         extra_env = {k: v for k, v in extra_env.items() if k.upper() not in AGY_CONFIG_DIR_ENVS}
     with seccomp_filter_context(enabled=True) as (seccomp_fd, pass_fds):
-        with provider_home_session(provider, [cwd, repo_root or ""], codex_api_key=codex_api_key) as home:
+        with provider_home_session(provider, [cwd, repo_root or ""]) as home:
             exec_cmd = wrap_bwrap(
                 cmd,
                 workspace=cwd,

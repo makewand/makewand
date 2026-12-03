@@ -3,10 +3,13 @@ Codex CLI provider adapter (OpenAI subscription / gpt-6-astra).
 """
 
 import json
+import math
 import os
 import re
+import sys
+import time
 from datetime import datetime, timedelta
-from typing import Dict, Optional, Tuple
+from typing import Any, Dict, Optional, Tuple
 from makewand.config import c, COLOR_CYAN
 from makewand.providers.base import ProviderAPIRelay, run_subprocess, model_process_failure, is_process_timeout, stderr_captured_apart, killed_for_memory
 
@@ -94,6 +97,7 @@ def execute_codex_task(
         is_bwrap_available,
         SandboxConfigError, ProviderStartupError,
         verify_writable_sandbox_or_authorized,
+        provider_sandbox_launch, SandboxUnavailableError,
     )
     from makewand.git_helper import find_git_root
     from makewand.codex_reset_credit import restore_quota
@@ -172,9 +176,19 @@ def execute_codex_task(
         cmd.append(prompt)
 
     from makewand import codex_free_api
-    from makewand.execution_runtime import current_context, mark_provider_invocation
+    from makewand.config import get_api_policy
+    from makewand.execution_contract import ExecutionRequest, ExecutionResult
+    from makewand.execution_evidence import api_transport
+    from makewand.execution_runtime import (
+        current_context,
+        execute,
+        execution_context,
+        finish_provider_attempt,
+        mark_provider_invocation,
+        task_id,
+    )
     from makewand.model_quota import before_cli_launch, refuse_before_launch, review_launch_refusal
-    from makewand.sandbox import provider_sandbox_launch, SandboxUnavailableError
+    from makewand.providers.base import ProcessExecutionError
 
     def _extract_agent_messages(raw_out: str) -> str:
         messages = []
@@ -194,75 +208,50 @@ def execute_codex_task(
 
         @property
         def available(self) -> bool:
-            armed, _ = codex_free_api.is_relay_armed(is_high_risk_review=self._is_high_risk_review)
-            return bool(armed and is_bwrap_available())
+            armed, _ = codex_free_api.is_relay_armed(
+                readonly=readonly,
+                is_high_risk_review=self._is_high_risk_review,
+            )
+            return bool(armed)
 
-        def __call__(self, notice: str, *, cwd: Optional[str] = None, pre_launch: bool = True):
-            import sys
+        def _invoke_once(self, effective_timeout: float, notice: str):
+            cfg, _ = codex_free_api.load_config()
+            api_model = (cfg.model if cfg else None) or target_model
+            refusal = review_launch_refusal("codex", api_model, target_effort)
+            if refusal is not None:
+                return refusal
             reservation, deny_reason = codex_free_api.reserve(
-                target_model, timeout, is_high_risk_review=self._is_high_risk_review
+                api_model,
+                max(1, int(math.ceil(effective_timeout))),
+                readonly=readonly,
+                is_high_risk_review=self._is_high_risk_review,
             )
             if reservation is None:
-                msg = f"{notice}；{deny_reason}"
-                return refuse_before_launch(msg) if pre_launch else (False, None, msg)
+                return refuse_before_launch(f"{notice}；{deny_reason}")
 
             launched = False
-            code = 1
-            out = ""
-            err = ""
-            ex = None
-            api_exhausted = False
-            api_exhaust_reason = ""
-            settled: Dict = {}
-            relay_cmd = list(cmd)
-            if "--json" not in relay_cmd:
-                idx = relay_cmd.index("--skip-git-repo-check") + 1 if "--skip-git-repo-check" in relay_cmd else 2
-                relay_cmd.insert(idx, "--json")
-
+            api_res: Optional[Dict[str, Any]] = None
+            settled: Dict[str, Any] = {}
             try:
-                with provider_sandbox_launch(
-                    "codex", relay_cmd, cwd or os.getcwd(),
-                    readonly=readonly,
-                    repo_root=repo_root,
-                    repo_trust=repo_trust,
-                    allow_network=allow_network,
-                    host_auth_source=host_auth_source,
-                    codex_api_key=reservation.api_key,
-                ) as launch:
-                    print(c(notice, COLOR_CYAN), file=sys.stderr)
-                    refusal = review_launch_refusal("codex", target_model, target_effort)
-                    if refusal is not None:
-                        return refusal
-                    note_dispatch_route("api")
-                    mark_provider_invocation()
-                    launched = True
-                    code, out, err, ex = run_subprocess(
-                        launch.cmd,
-                        timeout=timeout,
-                        cwd=cwd or os.getcwd(),
-                        input_text=input_text,
-                        stream=False,
-                        print_prefix=c("[Codex Free-API]", COLOR_CYAN),
-                        pass_fds=launch.pass_fds,
-                        extra_env=launch.env,
-                        separate_stderr=True,
-                        evidence_protocol=False,
-                    )
-            except SandboxUnavailableError as exc:
-                return False, None, str(exc)
-            except SandboxConfigError as exc:
-                if isinstance(exc, ProviderStartupError):
-                    return exc.as_result("codex", readonly)
-                return False, None, f"Codex 免费 API 沙箱构建失败，拒绝执行 (fail closed): {exc}"
+                print(c(notice, COLOR_CYAN), file=sys.stderr)
+                api_transport()
+                mark_provider_invocation()
+                note_dispatch_route("api")
+                launched = True
+                api_res = codex_free_api.call_responses_api(
+                    reservation,
+                    prompt,
+                    effort=target_effort,
+                    timeout=max(1, int(math.ceil(effective_timeout))),
+                )
             finally:
-                api_exhausted, api_exhaust_reason = codex_free_api.is_api_quota_exhausted(out, err)
                 settled = codex_free_api.settle(
                     reservation,
                     launched=launched,
-                    stdout_text=out,
-                    stderr_text=err,
-                    quota_exhausted=api_exhausted,
-                    reason=api_exhaust_reason,
+                    call_succeeded=bool(api_res and api_res.get("ok")),
+                    usage=api_res.get("usage") if api_res else None,
+                    quota_exhausted=bool(api_res and api_res.get("quota_exhausted")),
+                    exhausted_code=api_res.get("exhausted_code") if api_res else None,
                 )
                 if launched and settled.get("spent_usd") is not None:
                     print(
@@ -274,18 +263,88 @@ def execute_codex_task(
                         file=sys.stderr,
                     )
 
-            combined = f"{out}\n{err}" if err else out
-            if code == 0:
-                return True, _extract_agent_messages(out), None
-            if api_exhausted:
+            if settled.get("error"):
+                return ExecutionResult(
+                    False,
+                    "",
+                    ProcessExecutionError(
+                        f"Codex 免费 API 账本结算失败（fail closed，拒绝放行结果）: {settled['error']}",
+                        "UNKNOWN",
+                    ),
+                    outcome_known=False,
+                )
+            if api_res and api_res.get("ok"):
+                text = api_res["text"]
+                if stream:
+                    sys.stdout.write(text if text.endswith("\n") else text + "\n")
+                    sys.stdout.flush()
+                return True, text, None
+            if api_res and api_res.get("quota_exhausted"):
+                code_label = api_res.get("exhausted_code") or "quota_exceeded"
                 return (
                     False,
                     None,
-                    f"Codex 免费 API 额度已耗尽（本月停用自动接力，次月 UTC 1 日重置）: {api_exhaust_reason}",
+                    f"Codex 免费 API 额度已耗尽（本月停用自动接力，次月 UTC 1 日重置）: {code_label}",
                 )
-            if is_process_timeout(ex) or code < 0 or killed_for_memory(code, ex):
-                return model_process_failure("codex", code, combined, err, ex, readonly)
-            return model_process_failure("codex", code, combined, err, ex, readonly)
+            err_msg = (api_res or {}).get("error") or "OpenAI Responses API 调用失败"
+            return False, None, err_msg
+
+        def __call__(self, notice: str, *, cwd: Optional[str] = None, pre_launch: bool = True):
+            context = current_context()
+            deadline = context.get("_deadline_monotonic")
+            if pre_launch:
+                eff = float(timeout)
+                if deadline is not None:
+                    rem = deadline - time.monotonic()
+                    if rem <= 0:
+                        return ExecutionResult(
+                            False,
+                            "",
+                            ProcessExecutionError("execution deadline expired before free-API relay", "TIMEOUT"),
+                            error_kind="deadline",
+                            outcome_known=True,
+                        )
+                    eff = min(eff, rem)
+                return self._invoke_once(eff, notice)
+
+            # Subscription CLI already consumed the initial call_budget slot; close it and
+            # request an independent admission so --max-model-calls is never bypassed.
+            finish_provider_attempt()
+            cfg, _ = codex_free_api.load_config()
+            api_model = (cfg.model if cfg else None) or target_model
+            req_timeout_ms = max(1, int(timeout * 1000))
+            if deadline is not None:
+                rem_ms = int((deadline - time.monotonic()) * 1000)
+                if rem_ms <= 0:
+                    return ExecutionResult(
+                        False,
+                        "",
+                        ProcessExecutionError("execution deadline expired before free-API relay", "TIMEOUT"),
+                        error_kind="deadline",
+                        outcome_known=True,
+                    )
+                req_timeout_ms = min(req_timeout_ms, rem_ms)
+            parent = context.get("_request")
+            req = ExecutionRequest(
+                task_id=task_id(),
+                stage=context.get("stage") or "api",
+                engine="codex",
+                tier=tier,
+                model=api_model,
+                readonly=True,
+                account_ref="codex:api:free_credit",
+                repo_trust=repo_trust,
+                api_policy=parent.api_policy if parent is not None else get_api_policy(),
+                timeout_ms=req_timeout_ms,
+                prompt=prompt,
+                cwd=cwd or os.getcwd(),
+            )
+            with execution_context(lease_id=None):
+                res = execute(req, lambda rem: self._invoke_once(float(timeout) if rem is None else float(rem), notice))
+            if res.success:
+                return True, res.output, None
+            err_val = ProcessExecutionError(res.error, res.status) if res.error is not None else res.error
+            return ExecutionResult(False, res.output or "", err_val, **res._metadata)
 
     free_api_relay = _CodexFreeAPIRelay()
     quota_refusal = before_cli_launch(
@@ -303,7 +362,6 @@ def execute_codex_task(
             allow_network=allow_network,
             host_auth_source=host_auth_source,
         ) as launch:
-            import sys
             print(c(f"[Makewand -> Codex] 派发任务 (Tier: {tier}, {target_model})...", COLOR_CYAN), file=sys.stderr)
             refusal = review_launch_refusal("codex", target_model, target_effort)
             if refusal is not None:
@@ -348,7 +406,7 @@ def execute_codex_task(
         record_engine_limit("codex", reason, resets, model=target_model)
         if free_api_relay.available:
             return free_api_relay(
-                f"[Makewand -> Codex] 订阅触发限流 ({reason})，切换为 Codex 免费 API 额度接力执行...",
+                f"[Makewand -> Codex] 订阅触发限流 ({reason})，切换为 OpenAI Responses API 免费额度只读直连接力执行...",
                 cwd=cwd,
                 pre_launch=False,
             )
