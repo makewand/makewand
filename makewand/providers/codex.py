@@ -189,6 +189,7 @@ def execute_codex_task(
     )
     from makewand.model_quota import before_cli_launch, refuse_before_launch, review_launch_refusal
     from makewand.providers.base import ProcessExecutionError
+    from makewand.workflow import provider_outcome
 
     def _extract_agent_messages(raw_out: str) -> str:
         messages = []
@@ -220,9 +221,16 @@ def execute_codex_task(
             refusal = review_launch_refusal("codex", api_model, target_effort)
             if refusal is not None:
                 return refusal
+            effort_err = codex_free_api.validate_effort_for_responses(
+                api_model, target_effort, is_high_risk_review=self._is_high_risk_review
+            )
+            if effort_err is not None:
+                return refuse_before_launch(effort_err)
             reservation, deny_reason = codex_free_api.reserve(
                 api_model,
                 max(1, int(math.ceil(effective_timeout))),
+                prompt=prompt,
+                effort=target_effort,
                 readonly=readonly,
                 is_high_risk_review=self._is_high_risk_review,
             )
@@ -263,12 +271,13 @@ def execute_codex_task(
                         file=sys.stderr,
                     )
 
-            if settled.get("error"):
+            if not settled.get("ok", False) or settled.get("error"):
+                err_detail = settled.get("error") or "未知结算错误"
                 return ExecutionResult(
                     False,
                     "",
                     ProcessExecutionError(
-                        f"Codex 免费 API 账本结算失败（fail closed，拒绝放行结果）: {settled['error']}",
+                        f"Codex 免费 API 账本结算失败（fail closed，拒绝放行结果）: {err_detail}",
                         "UNKNOWN",
                     ),
                     outcome_known=False,
@@ -287,7 +296,7 @@ def execute_codex_task(
                     f"Codex 免费 API 额度已耗尽（本月停用自动接力，次月 UTC 1 日重置）: {code_label}",
                 )
             err_msg = (api_res or {}).get("error") or "OpenAI Responses API 调用失败"
-            return False, None, err_msg
+            return provider_outcome((False, None, err_msg), "codex")
 
         def __call__(self, notice: str, *, cwd: Optional[str] = None, pre_launch: bool = True):
             context = current_context()

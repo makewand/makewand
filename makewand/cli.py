@@ -238,8 +238,8 @@ def cmd_status(args):
             key_state = "密钥就绪" if free_api_stat.get("key_ready") else f"密钥未就绪 ({free_api_stat.get('key_error')})"
             ex_note = f" [本月已锁定: {free_api_stat.get('exhausted_reason') or 'quota_exceeded'}]" if free_api_stat.get("exhausted") else ""
             print(
-                f"Codex 免费 API 直连只读接力 (Responses API, {free_api_stat['month']}): 已启用 · {key_state} · "
-                f"已用 ${free_api_stat['spent_usd']:.2f} + 在途 ${free_api_stat['reserved_usd']:.2f} / "
+                f"Codex 免费 API 直连只读接力 (Responses API, {free_api_stat['month']}): 已启用（依赖 OpenAI 组织零付费余额+硬上限） · "
+                f"{key_state} · 已用 ${free_api_stat['spent_usd']:.2f} + 在途 ${free_api_stat['reserved_usd']:.2f} / "
                 f"软上限 ${free_api_stat['cap_usd']:.2f}{ex_note}"
             )
     print(c("额度说明: 缺少当前账号/模型的官方观测时余量未知；本地调用计数仅用于削峰，不是官方剩余配额。",
