@@ -405,10 +405,20 @@ def select(
         # The quota gate comes first: a redeemable Codex reset is keyed on its reason.
         quota_reason = None if provider_reason else _quota_reason(
             row.provider, quota, policy, model=_row_model(row), info=cached_status.get(row.provider, {}))
+        free_api_note = None
+        if quota_reason and row.provider == "codex":
+            from makewand import codex_free_api
+            can_relay, hint = codex_free_api.can_relay_hint(
+                is_high_risk_review=(review_policy is not None), now=moment
+            )
+            if can_relay:
+                free_api_note = f"{quota_reason}；将自动使用 Codex 免费 API 额度接力（{hint}）"
+                quota_reason = None
         reason = provider_reason or quota_reason or _family_reason(row.provider, not_tool)
         note = None
         if not reason:
-            note = (_mark_reason(marks.get(row.provider), moment)
+            note = (free_api_note
+                    or _mark_reason(marks.get(row.provider), moment)
                     or _stored_refusal(row.provider, _row_model(row), cached_status.get(row.provider, {}))
                     or _model_mark_reason(marks, row.provider, _row_model(row), moment))
         if not reason and review_policy is None and excluded_fams:

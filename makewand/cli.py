@@ -227,6 +227,21 @@ def cmd_status(args):
     from makewand.proxy import proxy_status
     print("代理来源: " + {"environment": "环境变量", "config_default": "配置默认值", "none": "无"}[proxy_status()["source"]])
     print("API 费用策略: " + ("allow_paid（允许云 API 按量计费）" if policy == "allow_paid" else "subscription_only（禁止 Makewand 云 API 调用）"))
+    from makewand import codex_free_api
+    free_api_stat = codex_free_api.status_summary()
+    if free_api_stat is not None:
+        if not free_api_stat.get("enabled"):
+            print(c(f"Codex 免费 API 接力: 未启用 ({free_api_stat.get('error') or '已关闭'})", COLOR_YELLOW))
+        elif free_api_stat.get("ledger_error"):
+            print(c(f"Codex 免费 API 接力: 账本异常 ({free_api_stat['ledger_error']})", COLOR_RED))
+        else:
+            key_state = "密钥就绪" if free_api_stat.get("key_ready") else f"密钥未就绪 ({free_api_stat.get('key_error')})"
+            ex_note = f" [本月已锁定: {free_api_stat.get('exhausted_reason') or '达到上限'}]" if free_api_stat.get("exhausted") else ""
+            print(
+                f"Codex 免费 API 接力 ({free_api_stat['month']}): 已启用 · {key_state} · "
+                f"已用 ${free_api_stat['spent_usd']:.2f} + 在途 ${free_api_stat['reserved_usd']:.2f} / "
+                f"软上限 ${free_api_stat['cap_usd']:.2f}{ex_note}"
+            )
     print(c("额度说明: 缺少当前账号/模型的官方观测时余量未知；本地调用计数仅用于削峰，不是官方剩余配额。",
             COLOR_YELLOW))
     cache = _status_cache(args)
