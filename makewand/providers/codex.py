@@ -216,8 +216,10 @@ def execute_codex_task(
             return bool(armed)
 
         def _invoke_once(self, effective_timeout: float, notice: str):
-            cfg, _ = codex_free_api.load_config()
-            api_model = (cfg.model if cfg else None) or target_model
+            cfg, cfg_err = codex_free_api.load_config()
+            if cfg is None:
+                return refuse_before_launch(f"{notice}；{cfg_err or '未开启 codex_free_api 自动接力'}")
+            api_model = cfg.model or target_model
             refusal = review_launch_refusal("codex", api_model, target_effort)
             if refusal is not None:
                 return refusal
@@ -233,6 +235,7 @@ def execute_codex_task(
                 effort=target_effort,
                 readonly=readonly,
                 is_high_risk_review=self._is_high_risk_review,
+                cfg=cfg,
             )
             if reservation is None:
                 return refuse_before_launch(f"{notice}；{deny_reason}")
@@ -290,10 +293,16 @@ def execute_codex_task(
                 return True, text, None
             if api_res and api_res.get("quota_exhausted"):
                 code_label = api_res.get("exhausted_code") or "quota_exceeded"
+                if settled.get("exhausted"):
+                    return (
+                        False,
+                        None,
+                        f"Codex 免费 API 额度已耗尽（本月停用自动接力，次月 UTC 1 日重置）: {code_label}",
+                    )
                 return (
                     False,
                     None,
-                    f"Codex 免费 API 额度已耗尽（本月停用自动接力，次月 UTC 1 日重置）: {code_label}",
+                    f"Codex 免费 API 请求触发跨月前序额度限制（新月未锁定）: {code_label}",
                 )
             err_msg = (api_res or {}).get("error") or "OpenAI Responses API 调用失败"
             return provider_outcome((False, None, err_msg), "codex")

@@ -24,6 +24,7 @@ import tempfile
 import uuid
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from decimal import Decimal, ROUND_FLOOR
 from pathlib import Path
 from typing import Any, Dict, Optional, Tuple
 
@@ -31,7 +32,7 @@ from makewand import config as _config
 from makewand import filelock
 
 OPENAI_RESPONSES_URL = "https://api.openai.com/v1/responses"
-DEFAULT_KEY_REL = Path("credential-backups") / "codex" / "free-api-key"
+DEFAULT_KEY_REL = Path(".config") / "makewand" / "credential-backups" / "codex" / "free-api-key"
 LEDGER_FILENAME = "codex-free-api-ledger.json"
 LOCK_FILENAME = "codex-free-api-ledger.json.lock"
 MAX_LEDGER_BYTES = 1024 * 1024
@@ -174,12 +175,20 @@ def _to_micro(usd: float) -> int:
     return int(round(float(usd) * MICRO))
 
 
+def _floor_micro(usd: float) -> int:
+    return int((Decimal(str(float(usd))) * MICRO).to_integral_value(rounding=ROUND_FLOOR))
+
+
 def _from_micro(micro: int) -> float:
     return micro / float(MICRO)
 
 
 def _quantize_usd(usd: float) -> float:
     return _from_micro(_to_micro(usd))
+
+
+def _quantize_usd_floor(usd: float) -> float:
+    return _from_micro(_floor_micro(usd))
 
 
 def pricing_for_model(model: Optional[str], override: Optional[Dict[str, float]] = None) -> Dict[str, float]:
@@ -232,81 +241,86 @@ def load_config() -> Tuple[Optional[FreeAPIConfig], Optional[str]]:
         user_cfg = _config.load_user_config()
     except Exception as exc:
         return None, f"配置读取失败：{exc}"
-    raw = user_cfg.get("codex_free_api")
-    if not isinstance(raw, dict):
-        return None, None
-    if raw.get("enabled") is not True:
-        return None, None
-    if raw.get("server_hard_limit_confirmed") is not True:
-        return None, "codex_free_api 未确认服务端硬上限（需设置 server_hard_limit_confirmed=true）"
-    if raw.get("zero_paid_balance_confirmed") is not True:
-        return None, "codex_free_api 未确认组织无付费余额（需设置 zero_paid_balance_confirmed=true）"
-    if "key_file" in raw and raw["key_file"] is not None:
-        return None, "出于沙箱安全边界要求，codex_free_api 不支持自定义 key_file；请将密钥置于 credential-backups/codex/free-api-key"
+    try:
+        raw = user_cfg.get("codex_free_api")
+        if not isinstance(raw, dict):
+            return None, None
+        if raw.get("enabled") is not True:
+            return None, None
+        if raw.get("server_hard_limit_confirmed") is not True:
+            return None, "codex_free_api 未确认服务端硬上限（需设置 server_hard_limit_confirmed=true）"
+        if raw.get("zero_paid_balance_confirmed") is not True:
+            return None, "codex_free_api 未确认组织无付费余额（需设置 zero_paid_balance_confirmed=true）"
+        if "key_file" in raw and raw["key_file"] is not None:
+            return None, "出于沙箱安全边界要求，codex_free_api 不支持自定义 key_file；请将密钥置于 credential-backups/codex/free-api-key"
 
-    cap_raw = _positive_finite(raw.get("monthly_cap_usd"))
-    if cap_raw is None or cap_raw < MIN_CAP_USD or cap_raw > MAX_CAP_USD:
-        return None, f"codex_free_api.monthly_cap_usd 无效（须在 [{MIN_CAP_USD:g}, {MAX_CAP_USD:g}] 美元范围内）"
-    cap = _quantize_usd(cap_raw)
-    if _to_micro(cap) < _to_micro(MIN_CAP_USD):
-        return None, f"codex_free_api.monthly_cap_usd 须至少为 ${MIN_CAP_USD:g}"
+        cap_raw = _positive_finite(raw.get("monthly_cap_usd"))
+        if cap_raw is None or cap_raw < MIN_CAP_USD or cap_raw > MAX_CAP_USD:
+            return None, f"codex_free_api.monthly_cap_usd 无效（须在 [{MIN_CAP_USD:g}, {MAX_CAP_USD:g}] 美元范围内）"
+        cap = _quantize_usd_floor(cap_raw)
+        if _to_micro(cap) < _to_micro(MIN_CAP_USD):
+            return None, f"codex_free_api.monthly_cap_usd 须至少为 ${MIN_CAP_USD:g}"
 
-    reserve_raw = raw.get("per_call_reserve_usd")
-    if reserve_raw is None:
-        per_call = _quantize_usd(min(2.0, cap, max(MIN_RESERVE_USD, round(cap * 0.25, 4))))
-    else:
-        pc = _positive_finite(reserve_raw)
-        if pc is None or pc < MIN_RESERVE_USD or _to_micro(pc) > _to_micro(cap):
-            return None, f"codex_free_api.per_call_reserve_usd 须在 [{MIN_RESERVE_USD:g}, monthly_cap_usd] 范围内"
-        per_call = _quantize_usd(pc)
+        reserve_raw = raw.get("per_call_reserve_usd")
+        if reserve_raw is None:
+            per_call = _quantize_usd_floor(min(2.0, cap, max(MIN_RESERVE_USD, round(cap * 0.25, 4))))
+        else:
+            pc = _positive_finite(reserve_raw)
+            if pc is None or pc < MIN_RESERVE_USD or pc > cap_raw or pc > cap:
+                return None, f"codex_free_api.per_call_reserve_usd 须在 [{MIN_RESERVE_USD:g}, monthly_cap_usd] 范围内"
+            per_call = _quantize_usd_floor(pc)
+            if per_call < MIN_RESERVE_USD or _to_micro(per_call) > _to_micro(cap):
+                return None, f"codex_free_api.per_call_reserve_usd 须在 [{MIN_RESERVE_USD:g}, monthly_cap_usd] 范围内"
 
-    allow_hr_raw = raw.get("allow_high_risk_review", False)
-    if type(allow_hr_raw) is not bool:
-        return None, "codex_free_api.allow_high_risk_review 必须为布尔值"
+        allow_hr_raw = raw.get("allow_high_risk_review", False)
+        if type(allow_hr_raw) is not bool:
+            return None, "codex_free_api.allow_high_risk_review 必须为布尔值"
 
-    model_override: Optional[str] = None
-    if "model" in raw and raw["model"] is not None:
-        m = raw["model"]
-        if not isinstance(m, str) or not m.strip() or len(m.strip()) > 128:
-            return None, "codex_free_api.model 无效"
-        if any(ch.isspace() or ord(ch) < 0x20 or ord(ch) == 0x7F for ch in m.strip()):
-            return None, "codex_free_api.model 含非法字符"
-        model_override = m.strip()
+        model_override: Optional[str] = None
+        if "model" in raw and raw["model"] is not None:
+            m = raw["model"]
+            if not isinstance(m, str) or not m.strip() or len(m.strip()) > 128:
+                return None, "codex_free_api.model 无效"
+            if any(ch.isspace() or ord(ch) < 0x20 or ord(ch) == 0x7F for ch in m.strip()):
+                return None, "codex_free_api.model 含非法字符"
+            model_override = m.strip()
 
-    max_out_raw = raw.get("max_output_tokens", DEFAULT_MAX_OUTPUT_TOKENS)
-    if type(max_out_raw) is not int or max_out_raw < MIN_OUTPUT_TOKENS or max_out_raw > MAX_OUTPUT_TOKENS_LIMIT:
-        return None, f"codex_free_api.max_output_tokens 须为 [{MIN_OUTPUT_TOKENS}, {MAX_OUTPUT_TOKENS_LIMIT}] 整数"
+        max_out_raw = raw.get("max_output_tokens", DEFAULT_MAX_OUTPUT_TOKENS)
+        if type(max_out_raw) is not int or max_out_raw < MIN_OUTPUT_TOKENS or max_out_raw > MAX_OUTPUT_TOKENS_LIMIT:
+            return None, f"codex_free_api.max_output_tokens 须为 [{MIN_OUTPUT_TOKENS}, {MAX_OUTPUT_TOKENS_LIMIT}] 整数"
 
-    pricing_override: Optional[Dict[str, float]] = None
-    pricing_raw = raw.get("pricing")
-    if pricing_raw is not None:
-        if not isinstance(pricing_raw, dict):
-            return None, "codex_free_api.pricing 必须为对象"
-        parsed_pricing: Dict[str, float] = {}
-        for field in ("input_per_1m", "cached_input_per_1m", "output_per_1m"):
-            if field in pricing_raw:
-                val = _positive_finite(pricing_raw[field])
-                if val is None or val > 1000.0:
-                    return None, f"codex_free_api.pricing.{field} 无效"
-                parsed_pricing[field] = val
-        if parsed_pricing:
-            pricing_override = parsed_pricing
+        pricing_override: Optional[Dict[str, float]] = None
+        pricing_raw = raw.get("pricing")
+        if pricing_raw is not None:
+            if not isinstance(pricing_raw, dict):
+                return None, "codex_free_api.pricing 必须为对象"
+            parsed_pricing: Dict[str, float] = {}
+            for field in ("input_per_1m", "cached_input_per_1m", "output_per_1m"):
+                if field in pricing_raw:
+                    val = _positive_finite(pricing_raw[field])
+                    if val is None or val > 1000.0:
+                        return None, f"codex_free_api.pricing.{field} 无效"
+                    parsed_pricing[field] = val
+            if parsed_pricing:
+                pricing_override = parsed_pricing
 
-    return (
-        FreeAPIConfig(
-            enabled=True,
-            server_hard_limit_confirmed=True,
-            zero_paid_balance_confirmed=True,
-            monthly_cap_usd=cap,
-            per_call_reserve_usd=per_call,
-            allow_high_risk_review=allow_hr_raw,
-            key_file=_config.CONFIG_DIR / DEFAULT_KEY_REL,
-            pricing_override=pricing_override,
-            model=model_override,
-            max_output_tokens=max_out_raw,
-        ),
-        None,
-    )
+        return (
+            FreeAPIConfig(
+                enabled=True,
+                server_hard_limit_confirmed=True,
+                zero_paid_balance_confirmed=True,
+                monthly_cap_usd=cap,
+                per_call_reserve_usd=per_call,
+                allow_high_risk_review=allow_hr_raw,
+                key_file=Path.home() / DEFAULT_KEY_REL,
+                pricing_override=pricing_override,
+                model=model_override,
+                max_output_tokens=max_out_raw,
+            ),
+            None,
+        )
+    except Exception as exc:
+        return None, f"codex_free_api 配置解析异常（fail closed）：{exc}"
 
 
 def _validate_api_key(raw: str) -> Optional[str]:
@@ -319,16 +333,19 @@ def _validate_api_key(raw: str) -> Optional[str]:
 
 
 def load_api_key(cfg: FreeAPIConfig) -> Tuple[Optional[str], Optional[str]]:
-    """Loads the dedicated Codex free-API key exclusively from the masked backup directory."""
-    expected_path = _config.CONFIG_DIR / DEFAULT_KEY_REL
+    """Loads the dedicated Codex free-API key exclusively from $HOME/.config/makewand/credential-backups (ignoring MAKEWAND_CONFIG_DIR)."""
+    home_dir = Path.home()
+    expected_path = home_dir / DEFAULT_KEY_REL
     dir_flags = os.O_RDONLY | _O_DIRECTORY | _O_NOFOLLOW | _O_CLOEXEC
     file_flags = os.O_RDONLY | _O_NOFOLLOW | _O_CLOEXEC | _O_NONBLOCK
-    d1 = d2 = d3 = fd = -1
+    d_home = d_dotcfg = d_mw = d_bk = d_codex = fd = -1
     try:
-        d1 = os.open(str(_config.CONFIG_DIR), os.O_RDONLY | _O_DIRECTORY | _O_CLOEXEC)
-        d2 = os.open("credential-backups", dir_flags, dir_fd=d1)
-        d3 = os.open("codex", dir_flags, dir_fd=d2)
-        fd = os.open("free-api-key", file_flags, dir_fd=d3)
+        d_home = os.open(str(home_dir), os.O_RDONLY | _O_DIRECTORY | _O_CLOEXEC)
+        d_dotcfg = os.open(".config", dir_flags, dir_fd=d_home)
+        d_mw = os.open("makewand", dir_flags, dir_fd=d_dotcfg)
+        d_bk = os.open("credential-backups", dir_flags, dir_fd=d_mw)
+        d_codex = os.open("codex", dir_flags, dir_fd=d_bk)
+        fd = os.open("free-api-key", file_flags, dir_fd=d_codex)
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
             return None, f"Codex 免费 API Key 文件 {expected_path} 不是普通文件（拒绝读取）"
@@ -353,7 +370,7 @@ def load_api_key(cfg: FreeAPIConfig) -> Tuple[Optional[str], Optional[str]]:
     except UnicodeDecodeError:
         return None, f"Codex 免费 API Key 文件 {expected_path} 编码无效"
     finally:
-        for handle in (fd, d3, d2, d1):
+        for handle in (fd, d_codex, d_bk, d_mw, d_dotcfg, d_home):
             if handle >= 0:
                 try:
                     os.close(handle)
@@ -615,7 +632,9 @@ def _plan_worst_case_call(
     """Computes `(worst_case_micro, effective_max_output_tokens)` guaranteed <= `budget_micro`."""
     prompt_upper = _estimate_prompt_upper_tokens(prompt)
     long_ctx = prompt_upper > LONG_CONTEXT_TOKENS
-    in_micro = _cost_micro(prompt_upper, 0, 0, pricing, long_context=long_ctx)
+    worst_in_rate = max(float(pricing["input_per_1m"]), float(pricing["cached_input_per_1m"]))
+    worst_in_pricing = {**pricing, "input_per_1m": worst_in_rate}
+    in_micro = _cost_micro(prompt_upper, 0, 0, worst_in_pricing, long_context=long_ctx)
     out_budget = budget_micro - in_micro
     if out_budget <= 0:
         return None, None
@@ -655,12 +674,16 @@ def reserve(
     effort: Optional[str] = None,
     readonly: bool = False,
     is_high_risk_review: bool = False,
+    cfg: Optional[FreeAPIConfig] = None,
     now: Optional[float] = None,
 ) -> Tuple[Optional[FreeAPIReservation], Optional[str]]:
     """Atomically computes worst-case cost bound, clamps output tokens, and reserves monthly cap."""
     if not readonly:
         return None, "OpenAI Responses API 免费接力仅支持只读任务 (--readonly)"
-    cfg, cfg_err = load_config()
+    if cfg is None:
+        cfg, cfg_err = load_config()
+    else:
+        cfg_err = None
     if cfg is None:
         return None, cfg_err or "未开启 codex_free_api 自动接力"
     if is_high_risk_review and not cfg.allow_high_risk_review:
@@ -795,19 +818,20 @@ def detect_api_quota_exhausted(
     err_text: str = "",
     resp_json: Any = None,
 ) -> Tuple[bool, Optional[str]]:
-    """Detects OpenAI API billing/hard-limit exhaustion ONLY from structured error fields or HTTP != 200 failures."""
+    """Detects OpenAI API billing/hard-limit exhaustion ONLY from structured error objects or plain-text HTTP != 200 failures."""
     candidates = []
     if isinstance(resp_json, dict):
         err_obj = resp_json.get("error")
-        if isinstance(err_obj, dict):
-            for field in ("code", "type", "message"):
-                val = err_obj.get(field)
-                if isinstance(val, str) and val.strip():
-                    candidates.append(val.strip())
-        # Never scan model answer `output` (including status=="incomplete") when JSON parsed without `error`.
-        elif http_code == 200:
+        if not isinstance(err_obj, dict):
+            # Parsed JSON without an `error` object (e.g., 200 `incomplete` or 502 `{"error": null}`)
+            # must never fall back to raw body / err_text scanning.
             return False, None
+        for field in ("code", "type", "message"):
+            val = err_obj.get(field)
+            if isinstance(val, str) and val.strip():
+                candidates.append(val.strip())
     elif http_code != 200:
+        parsed_any_dict = False
         for raw_text in (raw_body, err_text):
             if isinstance(raw_text, str) and raw_text.strip():
                 try:
@@ -815,6 +839,7 @@ def detect_api_quota_exhausted(
                 except ValueError:
                     parsed = None
                 if isinstance(parsed, dict):
+                    parsed_any_dict = True
                     err_obj = parsed.get("error")
                     if isinstance(err_obj, dict):
                         for field in ("code", "type", "message"):
@@ -823,9 +848,10 @@ def detect_api_quota_exhausted(
                                 candidates.append(val.strip())
                 else:
                     candidates.append(raw_text[:2000])
-
-    if http_code != 200 and err_text and not candidates:
-        candidates.append(str(err_text)[:2000])
+        if parsed_any_dict and not candidates:
+            return False, None
+    else:
+        return False, None
 
     for text in candidates:
         for rx, canonical in _CANONICAL_EXHAUSTION_RULES:

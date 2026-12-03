@@ -45,7 +45,7 @@ class _CodexFreeAPIBase(unittest.TestCase):
             json.dumps({"auth_mode": "chatgpt", "tokens": {"account_id": "acct-sub-1"}}),
             encoding="utf-8",
         )
-        self.key_file = self.cfg_dir / "credential-backups" / "codex" / "free-api-key"
+        self.key_file = self.home / ".config" / "makewand" / "credential-backups" / "codex" / "free-api-key"
         self.key_file.parent.mkdir(parents=True)
         self.key_file.write_text(VALID_TEST_KEY + "\n", encoding="utf-8")
         os.chmod(self.key_file, 0o600)
@@ -184,6 +184,50 @@ class TestCodexFreeAPIConfigAndLedger(_CodexFreeAPIBase):
         self.assertEqual(key, VALID_TEST_KEY)
         self.assertIsNone(k_err)
 
+        # MAKEWAND_CONFIG_DIR outside default ~/.config/makewand is IGNORED by load_api_key (never reads workspace key).
+        decoy_cfg = self.work / "evil-cfg"
+        decoy_key = decoy_cfg / "credential-backups" / "codex" / "free-api-key"
+        decoy_key.parent.mkdir(parents=True)
+        decoy_key.write_text("sk-" + "decoy-workspace-key-0123456789abcdef", encoding="utf-8")
+        os.chmod(decoy_key, 0o600)
+        with patch.object(config, "CONFIG_DIR", decoy_cfg), patch.dict(os.environ, {"MAKEWAND_CONFIG_DIR": str(decoy_cfg)}, clear=False):
+            key, k_err = codex_free_api.load_api_key(cfg)
+        self.assertEqual(key, VALID_TEST_KEY)
+        self.assertIsNone(k_err)
+
+        # Symlinked ~/.config/makewand directory itself is refused via O_NOFOLLOW.
+        mw_dir = self.home / ".config" / "makewand"
+        alt_mw = self.root / "alt-mw"
+        (alt_mw / "credential-backups" / "codex").mkdir(parents=True)
+        (alt_mw / "credential-backups" / "codex" / "free-api-key").write_text(VALID_TEST_KEY, encoding="utf-8")
+        os.chmod(alt_mw / "credential-backups" / "codex" / "free-api-key", 0o600)
+        self.key_file.unlink()
+        self.key_file.parent.rmdir()
+        (mw_dir / "credential-backups").rmdir()
+        mw_dir.rmdir()
+        os.symlink(alt_mw, mw_dir)
+        key, k_err = codex_free_api.load_api_key(cfg)
+        self.assertIsNone(key)
+        self.assertTrue("符号链接" in k_err or "不是目录" in k_err)
+        mw_dir.unlink()
+        self.key_file.parent.mkdir(parents=True)
+        self.key_file.write_text(VALID_TEST_KEY + "\n", encoding="utf-8")
+        os.chmod(self.key_file, 0o600)
+
+        # Huge finite per_call_reserve_usd=1e308 returns clean error (no OverflowError).
+        self._write_cfg(self._base_cfg(per_call_reserve_usd=1e308))
+        cfg_huge, err_huge = codex_free_api.load_config()
+        self.assertIsNone(cfg_huge)
+        self.assertIn("per_call_reserve_usd", err_huge)
+        armed_huge, _ = codex_free_api.is_relay_armed(readonly=True)
+        self.assertFalse(armed_huge)
+
+        # monthly_cap_usd=0.0100046 floors down to 0.010004 (never rounds up to 0.010005).
+        self._write_cfg(self._base_cfg(monthly_cap_usd=0.0100046, per_call_reserve_usd=0.01))
+        cfg_floor, err_floor = codex_free_api.load_config()
+        self.assertIsNone(err_floor)
+        self.assertEqual(cfg_floor.monthly_cap_usd, 0.010004)
+
     def test_monotonic_month_late_exhaustion_isolation_and_reap_consistency(self):
         self._write_cfg(self._base_cfg(monthly_cap_usd=10.0, per_call_reserve_usd=2.0))
 
@@ -275,6 +319,29 @@ class TestCodexFreeAPIConfigAndLedger(_CodexFreeAPIBase):
         self.assertGreaterEqual(r_clamped.max_output_tokens, codex_free_api.MIN_OUTPUT_TOKENS)
         self.assertLessEqual(r_clamped.amount_usd, 0.10)
         codex_free_api.settle(r_clamped, launched=False, now=now_ts + 1)
+
+        # 2b) Pricing override with cached_input_per_1m > input_per_1m: reserve covers 100% cache-hit settle!
+        self._write_cfg(self._base_cfg(
+            monthly_cap_usd=0.01,
+            per_call_reserve_usd=0.01,
+            pricing={"input_per_1m": 5.0, "cached_input_per_1m": 10.0, "output_per_1m": 20.0},
+        ))
+        r_cached_ov, err_cov = codex_free_api.reserve("gpt-5.4", prompt="Review", readonly=True, now=now_ts + 1)
+        self.assertIsNone(err_cov)
+        s_cached_ov = codex_free_api.settle(
+            r_cached_ov,
+            launched=True,
+            call_succeeded=True,
+            usage={
+                "input_tokens": len("Review".encode("utf-8")) + codex_free_api.PROMPT_OVERHEAD_TOKENS,
+                "cached_input_tokens": len("Review".encode("utf-8")) + codex_free_api.PROMPT_OVERHEAD_TOKENS,
+                "output_tokens": r_cached_ov.max_output_tokens,
+            },
+            now=now_ts + 1.5,
+        )
+        self.assertLessEqual(s_cached_ov["charged_usd"], r_cached_ov.amount_usd)
+        self.assertLessEqual(s_cached_ov["charged_usd"], 0.01)
+        (self.cfg_dir / codex_free_api.LEDGER_FILENAME).unlink()
 
         # 3) gpt-5.5 uses $30/1M output pricing; sub-microdollar rounds UP; failed keeps reserve.
         self._write_cfg(self._base_cfg(monthly_cap_usd=10.0, per_call_reserve_usd=2.0))
@@ -380,6 +447,34 @@ class TestResponsesAPIAndCodexIntegration(_CodexFreeAPIBase):
             quota_exhausted=res1["quota_exhausted"], exhausted_code=res1["exhausted_code"], now=now_ts + 1,
         )
         self.assertFalse(s1["exhausted"])
+
+        # HTTP 502 parsed JSON with error=null and err_text containing quota words MUST NOT lock month!
+        def fake_502(url, headers, data, timeout=180, stream=False, **kwargs):
+            raw_502 = json.dumps({"error": None, "meta": "mentions insufficient_quota only as prose"})
+            return 502, raw_502, ProcessExecutionError(
+                f"HTTP Error 502: Bad Gateway - {raw_502[:200]}", "FAILED"
+            )
+
+        (self.cfg_dir / codex_free_api.LEDGER_FILENAME).unlink()
+        r502, _ = codex_free_api.reserve("gpt-5.4", prompt="Review", readonly=True, now=now_ts + 5)
+        with patch.object(api_client, "_make_http_request", side_effect=fake_502):
+            res502 = codex_free_api.call_responses_api(r502, "Review", timeout=60)
+        self.assertFalse(res502["ok"])
+        self.assertFalse(res502["quota_exhausted"])
+        self.assertIsNone(res502["exhausted_code"])
+
+        # Cross-month quota_exhausted settles in new month -> execute_codex_task does NOT say "本月停用自动接力".
+        (self.cfg_dir / codex_free_api.LEDGER_FILENAME).unlink()
+        with (
+            patch("makewand.model_quota.official_quota_reason", return_value="周额度已用 100%"),
+            patch("makewand.codex_reset_credit.restore_quota", return_value=False),
+            patch("makewand.codex_free_api._current_utc_month", side_effect=["2026-11", "2026-12"]),
+            patch.object(api_client, "_make_http_request", return_value=(429, json.dumps({"error": {"code": "insufficient_quota"}}), "HTTP 429")),
+        ):
+            ok_cm, _, err_cm = execute_codex_task("Review", cwd=str(self.work), readonly=True)
+        self.assertFalse(ok_cm)
+        self.assertNotIn("本月停用自动接力", str(err_cm))
+        self.assertIn("新月未锁定", str(err_cm))
 
         # Official spend-limit codes lock month cleanly without leaking raw text.
         for idx, code_str in enumerate(
