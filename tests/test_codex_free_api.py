@@ -222,11 +222,18 @@ class TestCodexFreeAPIConfigAndLedger(_CodexFreeAPIBase):
         armed_huge, _ = codex_free_api.is_relay_armed(readonly=True)
         self.assertFalse(armed_huge)
 
-        # monthly_cap_usd=0.0100046 floors down to 0.010004 (never rounds up to 0.010005).
-        self._write_cfg(self._base_cfg(monthly_cap_usd=0.0100046, per_call_reserve_usd=0.01))
+        # monthly_cap_usd=0.0100046 floors down to 0.010004 (never rounds up to 0.010005),
+        # and per_call_reserve_usd=0.0100044 (<= cap_raw) also floors cleanly to 0.010004 without false refusal.
+        self._write_cfg(self._base_cfg(monthly_cap_usd=0.0100046, per_call_reserve_usd=0.0100044))
         cfg_floor, err_floor = codex_free_api.load_config()
         self.assertIsNone(err_floor)
         self.assertEqual(cfg_floor.monthly_cap_usd, 0.010004)
+        self.assertEqual(cfg_floor.per_call_reserve_usd, 0.010004)
+
+        self._write_cfg(self._base_cfg(monthly_cap_usd=0.0100046, per_call_reserve_usd=0.0100049))
+        cfg_over, err_over = codex_free_api.load_config()
+        self.assertIsNone(cfg_over)
+        self.assertIn("per_call_reserve_usd", err_over)
 
     def test_monotonic_month_late_exhaustion_isolation_and_reap_consistency(self):
         self._write_cfg(self._base_cfg(monthly_cap_usd=10.0, per_call_reserve_usd=2.0))
@@ -462,6 +469,13 @@ class TestResponsesAPIAndCodexIntegration(_CodexFreeAPIBase):
         self.assertFalse(res502["ok"])
         self.assertFalse(res502["quota_exhausted"])
         self.assertIsNone(res502["exhausted_code"])
+
+        # Direct call with resp_json omitted + raw_body='{"error":null}' + err_text containing quota phrase -> False!
+        direct_ex, direct_code = codex_free_api.detect_api_quota_exhausted(
+            http_code=502, raw_body='{"error":null}', err_text="HTTP 502: insufficient_quota"
+        )
+        self.assertFalse(direct_ex)
+        self.assertIsNone(direct_code)
 
         # Cross-month quota_exhausted settles in new month -> execute_codex_task does NOT say "本月停用自动接力".
         (self.cfg_dir / codex_free_api.LEDGER_FILENAME).unlink()

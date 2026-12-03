@@ -266,7 +266,7 @@ def load_config() -> Tuple[Optional[FreeAPIConfig], Optional[str]]:
             per_call = _quantize_usd_floor(min(2.0, cap, max(MIN_RESERVE_USD, round(cap * 0.25, 4))))
         else:
             pc = _positive_finite(reserve_raw)
-            if pc is None or pc < MIN_RESERVE_USD or pc > cap_raw or pc > cap:
+            if pc is None or pc < MIN_RESERVE_USD or pc > cap_raw:
                 return None, f"codex_free_api.per_call_reserve_usd 须在 [{MIN_RESERVE_USD:g}, monthly_cap_usd] 范围内"
             per_call = _quantize_usd_floor(pc)
             if per_call < MIN_RESERVE_USD or _to_micro(per_call) > _to_micro(cap):
@@ -819,19 +819,25 @@ def detect_api_quota_exhausted(
     resp_json: Any = None,
 ) -> Tuple[bool, Optional[str]]:
     """Detects OpenAI API billing/hard-limit exhaustion ONLY from structured error objects or plain-text HTTP != 200 failures."""
+    parsed_dict = resp_json if isinstance(resp_json, dict) else None
+    if parsed_dict is None and isinstance(raw_body, str) and raw_body.strip():
+        try:
+            maybe = json.loads(raw_body)
+        except ValueError:
+            maybe = None
+        if isinstance(maybe, dict):
+            parsed_dict = maybe
+
     candidates = []
-    if isinstance(resp_json, dict):
-        err_obj = resp_json.get("error")
+    if parsed_dict is not None:
+        err_obj = parsed_dict.get("error")
         if not isinstance(err_obj, dict):
-            # Parsed JSON without an `error` object (e.g., 200 `incomplete` or 502 `{"error": null}`)
-            # must never fall back to raw body / err_text scanning.
             return False, None
         for field in ("code", "type", "message"):
             val = err_obj.get(field)
             if isinstance(val, str) and val.strip():
                 candidates.append(val.strip())
     elif http_code != 200:
-        parsed_any_dict = False
         for raw_text in (raw_body, err_text):
             if isinstance(raw_text, str) and raw_text.strip():
                 try:
@@ -839,17 +845,15 @@ def detect_api_quota_exhausted(
                 except ValueError:
                     parsed = None
                 if isinstance(parsed, dict):
-                    parsed_any_dict = True
                     err_obj = parsed.get("error")
-                    if isinstance(err_obj, dict):
-                        for field in ("code", "type", "message"):
-                            val = err_obj.get(field)
-                            if isinstance(val, str) and val.strip():
-                                candidates.append(val.strip())
+                    if not isinstance(err_obj, dict):
+                        return False, None
+                    for field in ("code", "type", "message"):
+                        val = err_obj.get(field)
+                        if isinstance(val, str) and val.strip():
+                            candidates.append(val.strip())
                 else:
                     candidates.append(raw_text[:2000])
-        if parsed_any_dict and not candidates:
-            return False, None
     else:
         return False, None
 
