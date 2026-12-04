@@ -1308,7 +1308,12 @@ def _main():
                 raise ValueError("invalid MAKEWAND_CALLER")
             os.environ["MAKEWAND_CALLER"] = args.caller
         dispatch_subcommands = PROMPT_COMMANDS | {"review", None}
-        if (explicit_request or (request_id is not None and args.subcommand in dispatch_subcommands)) and args.max_model_calls is None and inherited_maximum is None:
+        if (
+            (explicit_request or (request_id is not None and args.subcommand in dispatch_subcommands))
+            and args.max_model_calls is None
+            and inherited_maximum is None
+            and not (args.subcommand == "budget" and getattr(args, "set_limit", None) is not None)
+        ):
             args.max_model_calls = 3
             # The ledger keeps this apart from a limit somebody chose.
             os.environ["MAKEWAND_MAX_MODEL_CALLS_DEFAULTED"] = "1"

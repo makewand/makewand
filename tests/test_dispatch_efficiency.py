@@ -41,9 +41,10 @@ class DispatchRequestTests(unittest.TestCase):
                        MAKEWAND_CALL_BUDGET_FILE=str(base / "calls.json"), MAKEWAND_LAYERED_BUDGET="1",
                        MAKEWAND_NO_DAEMON="1", MAKEWAND_ROUTE_QUOTA_FILE=str(base / "missing.json"))
 
-            def invoke(*args, synthetic=True):
+            def invoke(*args, synthetic=True, extra_env=None):
                 prefix = [sys.executable, "-I", "-c", CHILD, str(ROOT)] if synthetic else [sys.executable, "-I", str(ROOT / "bin/makewand")]
-                return subprocess.run(prefix + list(args), cwd=tmp, env=env, capture_output=True,
+                run_env = {**env, **extra_env} if extra_env else env
+                return subprocess.run(prefix + list(args), cwd=tmp, env=run_env, capture_output=True,
                                       text=True, stdin=subprocess.DEVNULL, timeout=20)
 
             def dispatch(maximum=3, request="user-request"):
@@ -55,6 +56,17 @@ class DispatchRequestTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(json.loads(result.stdout)["task_id"], "user-request")
             self.assertEqual(dispatch().returncode, 13)
+            # Inherited MAKEWAND_MAX_MODEL_CALLS=3 must still block raising the request cap.
+            blocked_inherited = invoke("budget", "request", "--request-id", "user-request",
+                                       "--set-limit", "5", "--json", synthetic=False,
+                                       extra_env={"MAKEWAND_MAX_MODEL_CALLS": "3"})
+            self.assertNotEqual(blocked_inherited.returncode, 0)
+            self.assertIn("cannot raise an inherited request maximum", blocked_inherited.stderr)
+            # Without inherited MAKEWAND_MAX_MODEL_CALLS, `--set-limit` works directly without repeating `--max-model-calls`.
+            amended_direct = invoke("budget", "request", "--request-id", "user-request",
+                                    "--set-limit", "4", "--json", synthetic=False)
+            self.assertEqual(amended_direct.returncode, 0, amended_direct.stderr)
+            self.assertEqual(json.loads(amended_direct.stdout)["maximum"], 4)
             amended = invoke("budget", "request", "--request-id", "user-request", "--max-model-calls", "5",
                              "--set-limit", "5", "--json", synthetic=False)
             self.assertEqual(amended.returncode, 0, amended.stderr)
