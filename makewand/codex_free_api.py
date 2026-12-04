@@ -332,8 +332,8 @@ def _validate_api_key(raw: str) -> Optional[str]:
     return text
 
 
-def _open_and_read_credential(cfg: FreeAPIConfig) -> Tuple[Optional[str], Optional[str]]:
-    """Reads raw text strictly from $HOME/.config/makewand/credential-backups (ignoring MAKEWAND_CONFIG_DIR)."""
+def _open_credential_fd(cfg: FreeAPIConfig) -> Tuple[int, Optional[str], Path]:
+    """Safely opens the credential file fd strictly under $HOME/.config/makewand/credential-backups."""
     home_dir = Path.home()
     expected_path = home_dir / DEFAULT_KEY_REL
     dir_flags = os.O_RDONLY | _O_DIRECTORY | _O_NOFOLLOW | _O_CLOEXEC
@@ -348,27 +348,25 @@ def _open_and_read_credential(cfg: FreeAPIConfig) -> Tuple[Optional[str], Option
         fd = os.open("free-api-key", file_flags, dir_fd=d_codex)
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
-            return None, f"Codex 免费 API 凭据文件 {expected_path} 不是普通文件（拒绝读取）"
+            return -1, f"Codex 免费 API 凭据文件 {expected_path} 不是普通文件（拒绝读取）", expected_path
         if st.st_size > MAX_KEY_BYTES:
-            return None, f"Codex 免费 API 凭据文件 {expected_path} 过大（拒绝读取）"
+            return -1, f"Codex 免费 API 凭据文件 {expected_path} 过大（拒绝读取）", expected_path
         if os.name != "nt":
             if st.st_uid != os.getuid():
-                return None, f"Codex 免费 API 凭据文件 {expected_path} 属主不匹配（拒绝读取）"
+                return -1, f"Codex 免费 API 凭据文件 {expected_path} 属主不匹配（拒绝读取）", expected_path
             if (st.st_mode & 0o077) != 0:
-                return None, f"Codex 免费 API 凭据文件 {expected_path} 权限过宽，须设为 0600（chmod 600）"
-        with os.fdopen(fd, "r", encoding="utf-8") as stream:
-            fd = -1
-            content = stream.read(MAX_KEY_BYTES + 1)
+                return -1, f"Codex 免费 API 凭据文件 {expected_path} 权限过宽，须设为 0600（chmod 600）", expected_path
+        ret_fd = fd
+        fd = -1
+        return ret_fd, None, expected_path
     except FileNotFoundError:
-        return None, f"未找到 Codex 免费 API 凭据文件 {expected_path}"
+        return -1, f"未找到 Codex 免费 API 凭据文件 {expected_path}", expected_path
     except NotADirectoryError:
-        return None, f"Codex 免费 API 凭据目录路径 {expected_path.parent} 不是目录或为符号链接（拒绝读取）"
+        return -1, f"Codex 免费 API 凭据目录路径 {expected_path.parent} 不是目录或为符号链接（拒绝读取）", expected_path
     except OSError as exc:
         if exc.errno == errno.ELOOP:
-            return None, f"Codex 免费 API 凭据路径 {expected_path} 不允许为符号链接（拒绝读取）"
-        return None, f"无法读取 Codex 免费 API 凭据文件 {expected_path}: {exc.strerror or exc}"
-    except UnicodeDecodeError:
-        return None, f"Codex 免费 API 凭据文件 {expected_path} 编码无效"
+            return -1, f"Codex 免费 API 凭据路径 {expected_path} 不允许为符号链接（拒绝读取）", expected_path
+        return -1, f"无法读取 Codex 免费 API 凭据文件 {expected_path}: {exc.strerror or exc}", expected_path
     finally:
         for handle in (fd, d_codex, d_bk, d_mw, d_dotcfg, d_home):
             if handle >= 0:
@@ -377,6 +375,15 @@ def _open_and_read_credential(cfg: FreeAPIConfig) -> Tuple[Optional[str], Option
                 except OSError:
                     pass
 
+
+def _read_credential_fd(fd: int, expected_path: Path) -> Tuple[Optional[str], Optional[str]]:
+    try:
+        with os.fdopen(fd, "r", encoding="utf-8") as stream:
+            content = stream.read(MAX_KEY_BYTES + 1)
+    except UnicodeDecodeError:
+        return None, f"Codex 免费 API 凭据文件 {expected_path} 编码无效"
+    except OSError as exc:
+        return None, f"无法读取 Codex 免费 API 凭据文件 {expected_path}: {exc.strerror or exc}"
     validated = _validate_api_key(content)
     if validated is None:
         return None, f"Codex 免费 API 凭据文件 {expected_path} 中的格式无效（须为 sk- 开头且无空白字符）"
@@ -385,15 +392,27 @@ def _open_and_read_credential(cfg: FreeAPIConfig) -> Tuple[Optional[str], Option
 
 def load_api_key(cfg: FreeAPIConfig) -> Tuple[Optional[str], Optional[str]]:
     """Loads the dedicated Codex free-API key exclusively from $HOME/.config/makewand/credential-backups."""
-    return _open_and_read_credential(cfg)
+    fd, open_err, expected_path = _open_credential_fd(cfg)
+    if fd < 0:
+        return None, open_err
+    return _read_credential_fd(fd, expected_path)
 
 
 def probe_credential_ready(cfg: FreeAPIConfig) -> Tuple[bool, Optional[str]]:
     """Checks credential file readability & format, returning ONLY a status boolean and safe diagnostic."""
-    secret_val, err = _open_and_read_credential(cfg)
-    ready = secret_val is not None
-    del secret_val
-    return ready, err
+    fd, open_err, expected_path = _open_credential_fd(cfg)
+    if fd < 0:
+        return False, open_err
+    try:
+        with os.fdopen(fd, "r", encoding="utf-8") as stream:
+            is_valid = _validate_api_key(stream.read(MAX_KEY_BYTES + 1)) is not None
+    except UnicodeDecodeError:
+        return False, f"Codex 免费 API 凭据文件 {expected_path} 编码无效"
+    except OSError as exc:
+        return False, f"无法读取 Codex 免费 API 凭据文件 {expected_path}: {exc.strerror or exc}"
+    if not is_valid:
+        return False, f"Codex 免费 API 凭据文件 {expected_path} 中的格式无效（须为 sk- 开头且无空白字符）"
+    return True, None
 
 
 def _pid_dead(pid: Any) -> bool:
