@@ -847,7 +847,7 @@ def detect_api_quota_exhausted(
                 if isinstance(parsed, dict):
                     err_obj = parsed.get("error")
                     if not isinstance(err_obj, dict):
-                        return False, None
+                        continue
                     for field in ("code", "type", "message"):
                         val = err_obj.get(field)
                         if isinstance(val, str) and val.strip():

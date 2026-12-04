@@ -477,6 +477,13 @@ class TestResponsesAPIAndCodexIntegration(_CodexFreeAPIBase):
         self.assertFalse(direct_ex)
         self.assertIsNone(direct_code)
 
+        # Plain-text raw_body quota phrase is preserved even when err_text is JSON with error=null.
+        plain_ex, plain_code = codex_free_api.detect_api_quota_exhausted(
+            http_code=429, raw_body="insufficient_quota", err_text='{"error":null}'
+        )
+        self.assertTrue(plain_ex)
+        self.assertEqual(plain_code, "insufficient_quota")
+
         # Cross-month quota_exhausted settles in new month -> execute_codex_task does NOT say "本月停用自动接力".
         (self.cfg_dir / codex_free_api.LEDGER_FILENAME).unlink()
         with (
