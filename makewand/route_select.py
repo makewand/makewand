@@ -395,6 +395,7 @@ def select(
     # provider → {reminder text: models it applies to}; a reminder never removes a candidate.
     reminded = {}
     clean_models = {}
+    free_api_relayed = set()
     for index, row in enumerate(rows):
         provider_reason = (
             task_skips.get(row.provider)
@@ -405,10 +406,26 @@ def select(
         # The quota gate comes first: a redeemable Codex reset is keyed on its reason.
         quota_reason = None if provider_reason else _quota_reason(
             row.provider, quota, policy, model=_row_model(row), info=cached_status.get(row.provider, {}))
+        free_api_note = None
+        if quota_reason and row.provider == "codex" and task_type == "review":
+            from makewand import codex_free_api
+            can_relay, hint = codex_free_api.can_relay_hint(
+                readonly=True,
+                is_high_risk_review=(review_policy is not None),
+                now=moment,
+            )
+            if can_relay:
+                free_api_note = (
+                    f"{quota_reason}；将自动使用 OpenAI Responses API 免费额度只读直连"
+                    f"（无本地工具，仅适合随 prompt 附上下文/diff，{hint}）"
+                )
+                quota_reason = None
+                free_api_relayed.add(index)
         reason = provider_reason or quota_reason or _family_reason(row.provider, not_tool)
         note = None
         if not reason:
-            note = (_mark_reason(marks.get(row.provider), moment)
+            note = (free_api_note
+                    or _mark_reason(marks.get(row.provider), moment)
                     or _stored_refusal(row.provider, _row_model(row), cached_status.get(row.provider, {}))
                     or _model_mark_reason(marks, row.provider, _row_model(row), moment))
         if not reason and review_policy is None and excluded_fams:
@@ -512,8 +529,9 @@ def select(
                 weight *= 0.75
             elif avg_sec > 420.0:
                 weight *= 0.88
-        # Candidates with a reminder come after every candidate without one.
-        scored.append((1 if is_self else 0, 1 if note else 0, -(score * weight), index, row, score, is_self))
+        # Candidates via tool-less free-API relay rank strictly behind healthy subscriptions
+        # (including self); candidates with a reminder come after clean ones.
+        scored.append((1 if index in free_api_relayed else 0, 1 if is_self else 0, 1 if note else 0, -(score * weight), index, row, score, is_self))
     scored.sort()
 
     chosen = [
@@ -527,7 +545,7 @@ def select(
             effort=getattr(row, "effort", None),
             candidate_id=getattr(row, "candidate_id", None),
         )
-        for _self_flag, _noted, _neg_score, _index, row, score, is_self in scored
+        for _relayed, _self_flag, _noted, _neg_score, _index, row, score, is_self in scored
     ]
     return RouteResult(
         tier=tier,
