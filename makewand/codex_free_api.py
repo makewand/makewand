@@ -332,8 +332,8 @@ def _validate_api_key(raw: str) -> Optional[str]:
     return text
 
 
-def load_api_key(cfg: FreeAPIConfig) -> Tuple[Optional[str], Optional[str]]:
-    """Loads the dedicated Codex free-API key exclusively from $HOME/.config/makewand/credential-backups (ignoring MAKEWAND_CONFIG_DIR)."""
+def _open_and_read_credential(cfg: FreeAPIConfig) -> Tuple[Optional[str], Optional[str]]:
+    """Reads raw text strictly from $HOME/.config/makewand/credential-backups (ignoring MAKEWAND_CONFIG_DIR)."""
     home_dir = Path.home()
     expected_path = home_dir / DEFAULT_KEY_REL
     dir_flags = os.O_RDONLY | _O_DIRECTORY | _O_NOFOLLOW | _O_CLOEXEC
@@ -348,27 +348,27 @@ def load_api_key(cfg: FreeAPIConfig) -> Tuple[Optional[str], Optional[str]]:
         fd = os.open("free-api-key", file_flags, dir_fd=d_codex)
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
-            return None, f"Codex 免费 API Key 文件 {expected_path} 不是普通文件（拒绝读取）"
+            return None, f"Codex 免费 API 凭据文件 {expected_path} 不是普通文件（拒绝读取）"
         if st.st_size > MAX_KEY_BYTES:
-            return None, f"Codex 免费 API Key 文件 {expected_path} 过大（拒绝读取）"
+            return None, f"Codex 免费 API 凭据文件 {expected_path} 过大（拒绝读取）"
         if os.name != "nt":
             if st.st_uid != os.getuid():
-                return None, f"Codex 免费 API Key 文件 {expected_path} 属主不匹配（拒绝读取）"
+                return None, f"Codex 免费 API 凭据文件 {expected_path} 属主不匹配（拒绝读取）"
             if (st.st_mode & 0o077) != 0:
-                return None, f"Codex 免费 API Key 文件 {expected_path} 权限过宽，须设为 0600（chmod 600）"
+                return None, f"Codex 免费 API 凭据文件 {expected_path} 权限过宽，须设为 0600（chmod 600）"
         with os.fdopen(fd, "r", encoding="utf-8") as stream:
             fd = -1
             content = stream.read(MAX_KEY_BYTES + 1)
     except FileNotFoundError:
-        return None, f"未找到 Codex 免费 API Key 文件 {expected_path}"
+        return None, f"未找到 Codex 免费 API 凭据文件 {expected_path}"
     except NotADirectoryError:
-        return None, f"Codex 免费 API Key 目录路径 {expected_path.parent} 不是目录或为符号链接（拒绝读取）"
+        return None, f"Codex 免费 API 凭据目录路径 {expected_path.parent} 不是目录或为符号链接（拒绝读取）"
     except OSError as exc:
         if exc.errno == errno.ELOOP:
-            return None, f"Codex 免费 API Key 路径 {expected_path} 不允许为符号链接（拒绝读取）"
-        return None, f"无法读取 Codex 免费 API Key 文件 {expected_path}: {exc.strerror or exc}"
+            return None, f"Codex 免费 API 凭据路径 {expected_path} 不允许为符号链接（拒绝读取）"
+        return None, f"无法读取 Codex 免费 API 凭据文件 {expected_path}: {exc.strerror or exc}"
     except UnicodeDecodeError:
-        return None, f"Codex 免费 API Key 文件 {expected_path} 编码无效"
+        return None, f"Codex 免费 API 凭据文件 {expected_path} 编码无效"
     finally:
         for handle in (fd, d_codex, d_bk, d_mw, d_dotcfg, d_home):
             if handle >= 0:
@@ -379,8 +379,21 @@ def load_api_key(cfg: FreeAPIConfig) -> Tuple[Optional[str], Optional[str]]:
 
     validated = _validate_api_key(content)
     if validated is None:
-        return None, f"Codex 免费 API Key 文件 {expected_path} 中的密钥格式无效（须为 sk- 开头且无空白字符）"
+        return None, f"Codex 免费 API 凭据文件 {expected_path} 中的格式无效（须为 sk- 开头且无空白字符）"
     return validated, None
+
+
+def load_api_key(cfg: FreeAPIConfig) -> Tuple[Optional[str], Optional[str]]:
+    """Loads the dedicated Codex free-API key exclusively from $HOME/.config/makewand/credential-backups."""
+    return _open_and_read_credential(cfg)
+
+
+def probe_credential_ready(cfg: FreeAPIConfig) -> Tuple[bool, Optional[str]]:
+    """Checks credential file readability & format, returning ONLY a status boolean and safe diagnostic."""
+    secret_val, err = _open_and_read_credential(cfg)
+    ready = secret_val is not None
+    del secret_val
+    return ready, err
 
 
 def _pid_dead(pid: Any) -> bool:
@@ -660,9 +673,9 @@ def is_relay_armed(*, readonly: bool = False, is_high_risk_review: bool = False)
         return False, cfg_err
     if is_high_risk_review and not cfg.allow_high_risk_review:
         return False, "高风险审查默认禁止使用纯文本 Responses API 接力（可在 codex_free_api.allow_high_risk_review 开启）"
-    key, key_err = load_api_key(cfg)
-    if key is None:
-        return False, key_err
+    ready, cred_err = probe_credential_ready(cfg)
+    if not ready:
+        return False, cred_err
     return True, None
 
 
@@ -1080,7 +1093,7 @@ def status_summary(*, now: Optional[float] = None) -> Optional[Dict[str, Any]]:
             "error": cfg_err,
             "month": month,
         }
-    key, key_err = load_api_key(cfg)
+    cred_ready, cred_err = probe_credential_ready(cfg)
     ledger_path = _config.CONFIG_DIR / LEDGER_FILENAME
     try:
         data = _read_ledger_unlocked(ledger_path, month)
@@ -1088,8 +1101,8 @@ def status_summary(*, now: Optional[float] = None) -> Optional[Dict[str, Any]]:
     except Exception as exc:
         return {
             "enabled": True,
-            "key_ready": key is not None,
-            "key_error": key_err,
+            "cred_ready": cred_ready,
+            "cred_error": cred_err,
             "month": month,
             "cap_usd": cfg.monthly_cap_usd,
             "ledger_error": str(exc).strip() or type(exc).__name__,
@@ -1098,8 +1111,8 @@ def status_summary(*, now: Optional[float] = None) -> Optional[Dict[str, Any]]:
     rem_micro = max(0, cap_micro - proj["spent_micro"] - proj["reserved_micro"])
     return {
         "enabled": True,
-        "key_ready": key is not None,
-        "key_error": key_err,
+        "cred_ready": cred_ready,
+        "cred_error": cred_err,
         "month": proj["month"],
         "spent_usd": proj["spent_usd"],
         "reserved_usd": proj["reserved_usd"],
@@ -1125,8 +1138,8 @@ def can_relay_hint(
         return False, None
     if is_high_risk_review and not cfg.allow_high_risk_review:
         return False, None
-    key, _ = load_api_key(cfg)
-    if key is None:
+    cred_ready, _ = probe_credential_ready(cfg)
+    if not cred_ready:
         return False, None
     moment = datetime.now(timezone.utc).timestamp() if now is None else float(now)
     month = _current_utc_month(moment)
