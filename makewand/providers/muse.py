@@ -300,8 +300,12 @@ def execute_muse_task(
         use_muse_slice = bool(systemd_run) and is_guard and _is_dbus_systemd_available()
         launch_prefix = []
         if use_muse_slice:
-            from makewand.sandbox import _systemd_scope_usable, sandbox_scope_options
-            _systemd_scope_usable(systemd_run)  # learns whether the scope takes OOMPolicy=continue
+            from makewand.sandbox import _limits_probe, _systemd_scope_usable, sandbox_scope_options
+            scope_ok = _systemd_scope_usable(systemd_run)  # learns OOMPolicy=continue and --expand-environment=no
+            if not scope_ok and _limits_probe.get("expand_environment") is None:
+                return ProviderStartupError(
+                    "无法确认 systemd-run 参数原样传递（--expand-environment=no），已拒绝在 muse.slice 下启动 Muse（fail-closed）"
+                ).as_result("muse", readonly)
             muse_mem = os.environ.get("MUSE_MEM", "16G")
             launch_prefix = [
                 systemd_run, "--user", "--scope", "--quiet",
