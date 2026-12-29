@@ -43,9 +43,9 @@ DIRECT_TASK_COMMANDS = frozenset({
 
 # Refresh a little before health treats the snapshot as expired.
 _QUOTA_SNAPSHOT_FRESH_SECONDS = 600
-# Without --timeout or --total-timeout. Route prints 1800 for a normal review and caps Codex reviews at
-# 1800; Claude Fable reviews took 605 s at the median (11-22..11-29) and Antigravity's 956 s, so the old
-# 300 s ended most of them as TIMEOUT after the model had run.
+# Without --timeout or --total-timeout. Route prints 5400 for a review (every review starts on tier 3)
+# and caps Codex reviews at 1800; Claude Fable reviews took 605 s at the median (11-22..11-29) and
+# Antigravity's 956 s, so the old 300 s ended most of them as TIMEOUT after the model had run.
 DEFAULT_DIRECT_TIMEOUT = 1800
 TIMEOUT_DEFAULTS = {**dict.fromkeys(DIRECT_TASK_COMMANDS, DEFAULT_DIRECT_TIMEOUT), "review": DEFAULT_DIRECT_TIMEOUT}
 PROMPT_COMMANDS = DIRECT_TASK_COMMANDS
@@ -417,7 +417,7 @@ def cmd_status(args):
         print(c(f"  🌟 多模型联合编排模式 (活跃工具数: N={len(active_tools)}):", COLOR_GREEN + COLOR_BOLD))
         print(f"     • 活跃工具池: {c(', '.join(active_tools), COLOR_CYAN)}")
         print(f"     • 推荐通用分工: 主力实现 [{c(coder, COLOR_BOLD)}] -> 独立跨模型红队盲审 [{c(reviewer, COLOR_BOLD)}]")
-        print(f"     • 调度机制: 自动按任务类型 (代码/架构/审查/自愈) 进行领域自适应，零人工配置负担。")
+        print(f"     • 调度机制: 自动按任务类型 (实现/审查/测试/调研/文档) 进行领域自适应，零人工配置负担。")
         print("     • 实际派发以 makewand route 为准（按额度和成绩实时选择）。")
     elif active_tools:
         single = coders[0]

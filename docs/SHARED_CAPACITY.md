@@ -68,15 +68,15 @@ This protection remains in place while the policy is temporarily disabled.
 
 Model queues prefer projects that have waited since a less recent admission, keeping
 FIFO order within equally served projects. A blocked provider does not block
-other eligible providers. The maximum wait is five minutes, reduced to one
+other eligible providers. The maximum wait is the policy's `wait_seconds`, reduced to one
 third of the remaining execution deadline. `MAKEWAND_LEASE_WAIT_SECONDS` may
 shorten it. Routing can still skip waiting when another usable provider exists.
 Occupying projects, elapsed time and queue size appear on stderr; JSON stdout
 is unchanged. Cancellation removes a ticket; abandoned tickets expire.
 
-Heavy **local** work uses its own ceiling of two. The controlled entry points
-are Python `run_local_tests` and non-provider `run_in_sandbox`. They track
-actual subprocess trees, preserve the enclosing deadline, and spend no model
+Heavy **local** work uses its own ceiling of two. The controlled entry point
+is non-provider `run_in_sandbox`. It tracks
+actual subprocess trees, preserves the enclosing deadline, and spends no model
 calls, with a separate FIFO queue. Linux admission requires at least 32 GiB available (a maximum 16 GiB job
 plus 16 GiB headroom). The existing sandbox resource launcher keeps smaller
 limits and clamps larger memory settings to 16 GiB; systemd scopes also set

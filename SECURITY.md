@@ -38,8 +38,8 @@ When a subscription CLI provider (`claude`, `codex`, `gemini`/`agy`, `grok`, `mu
   **无确认不在沙箱外启动**：没有 bubblewrap 时，**所有** provider 调用（包括只读审查）都需要 `MAKEWAND_UNSAFE_HOST_EXEC=1` 加已记录的确认，并写入审计日志。makewand 启动的 provider CLI 带有 `MAKEWAND_PROVIDER_WORKER=1`，在此环境下 makewand 仅允许 `search`、`repomap` 和静态帮助/版本，管理命令也被拒绝，嵌套调用不会形成递归。
 - **Network Namespace & Socket Boundaries (`--unshare-net`)**: In trusted mode (the default), subscription CLI providers require outbound network access to communicate with cloud model endpoints, and therefore operate within the host network namespace. Filepath sockets under `/tmp`, `/var`, `/run`, and `$HOME` are masked, and GUI/D-Bus environment variables (`DISPLAY`, `XAUTHORITY`, `WAYLAND_DISPLAY`, `DBUS_*`) are stripped. Under Linux kernel architecture, abstract AF_UNIX sockets (`@/tmp/.X11-unix/X0`) and loopback services (`127.0.0.1`, `::1`) are scoped to the network namespace rather than filesystem mounts. In `--repo-trust=untrusted` mode (or when `MAKEWAND_SANDBOX_UNSHARE_NET=1` is configured), `--unshare-net` is strictly enforced to isolate the network namespace, completely blocking access to all host abstract sockets and loopback ports.
   **网络命名空间与套接字隔离边界（`--unshare-net`）**：在默认可信模式下，订阅制 CLI 需要访问外部模型 API，因此在宿主网络命名空间中运行。沙箱屏蔽了 `/tmp`、`/var`、`/run`、`$HOME` 下的文件路径套接字，并剔除了 GUI 与 D-Bus 环境变量（`DISPLAY`、`XAUTHORITY`、`WAYLAND_DISPLAY`、`DBUS_*`）。但由于 Linux 内核将抽象 AF_UNIX 套接字（如 `@/tmp/.X11-unix/X0`）和回环服务（`127.0.0.1`）绑定在网络命名空间而非文件系统挂载点，在允许联网时它们保持可达。在不可信仓库模式（`--repo-trust=untrusted` 或设置 `MAKEWAND_SANDBOX_UNSHARE_NET=1`）下，沙箱强制启用 `--unshare-net`，建立全新网络命名空间，彻底阻断对宿主抽象套接字与本地回环服务的连接。
-- **Fail-Closed Sandbox Enforcement**: For writable generation and code review tasks, bubblewrap sandbox isolation is mandatory. If `bwrap` is missing or probe fails, makewand fails closed and refuses execution unless `MAKEWAND_UNSAFE_HOST_EXEC=1` is explicitly set AND authenticated via a recorded one-time host acknowledgment. When authorized to fall back to the host, the process environment is strictly sanitized of foreign credentials/tokens and all host executions are audited to `unsafe_exec_audit.jsonl`.
-  **失败即停沙箱契约**：对于代码生成与审查任务，Bubblewrap 沙箱物理隔离均为强制约束。若系统无可用 `bwrap` 或探测失败，除非显式设置 `MAKEWAND_UNSAFE_HOST_EXEC=1` 且已完成记录的一次性本机授权确认，否则一律失败即停（fail-closed）拒绝执行。即使经授权降级至宿主执行，也对环境变量执行严格凭据脱敏剥离，并将命令写入 `unsafe_exec_audit.jsonl` 审计日志。
+- **Fail-Closed Sandbox Enforcement**: For writable generation and code review tasks, bubblewrap sandbox isolation is mandatory. If `bwrap` is missing or probe fails, makewand fails closed and refuses execution unless `MAKEWAND_UNSAFE_HOST_EXEC=1` is explicitly set AND authenticated via a recorded one-time host acknowledgment. When authorized to fall back to the host, the provider process inherits the host environment as it is (other credentials in it are not removed), and each host execution is appended to `unsafe_exec_audit.jsonl` with its full arguments; a failed audit write is reported as a warning and does not stop the run.
+  **失败即停沙箱契约**：对于代码生成与审查任务，Bubblewrap 沙箱物理隔离均为强制约束。若系统无可用 `bwrap` 或探测失败，除非显式设置 `MAKEWAND_UNSAFE_HOST_EXEC=1` 且已完成记录的一次性本机授权确认，否则一律失败即停（fail-closed）拒绝执行。经授权降级至宿主执行时，provider 进程原样继承宿主环境变量（其中的其他凭据不会被剔除），每次宿主执行连同完整参数追加到 `unsafe_exec_audit.jsonl`；审计写入失败只告警，不阻止运行。
 
 ### Credential write-back residuals / 凭据回写的残余风险
 
@@ -72,8 +72,8 @@ Further limits:
 
 - **Your own code**: the trusted default is appropriate. The provider CLI runs within the bubblewrap provider sandbox on your repository. If your host runs sensitive loopback services without authentication (e.g. unauthenticated databases, local Ollama, or X11 servers), ensure they require authentication, run with `--repo-trust=untrusted`, or execute makewand in an isolated container/VM.
   **你自己的代码**：默认的可信模式即可，Provider CLI 在面向该仓库的 bubblewrap 沙箱中运行。若宿主机在本地回环上运行无认证的敏感服务（如无密码数据库、本地 Ollama 或 X11 服务），请为其配置鉴权，或使用 `--repo-trust=untrusted`，或在独立容器/虚拟机中运行 makewand。
-- **Untrusted third-party code** (a cloned repo you do not control): pass `--repo-trust=untrusted`. In that mode writable operations are denied and network access inside the sandbox is disabled (`--unshare-net`). A local CLI is allowed only for read-only work inside the sandbox and is refused without bubblewrap. For genuinely hostile code, still run makewand inside a VM, container, or a separate low-privilege user. makewand does **not** claim to safely execute arbitrary hostile third-party code.
-  **不可信的第三方代码**（你无法掌控的克隆仓库）：请加 `--repo-trust=untrusted`。该模式下禁止可写操作，沙箱内断网（`--unshare-net`）。只允许本地 CLI 在沙箱内做只读工作，没有 bubblewrap 时直接拒绝。处理真正敌对的代码，仍请在 VM、容器或独立低权限用户下运行。makewand **不**声称能安全执行任意敌对的第三方代码。
+- **Untrusted third-party code** (a cloned repo you do not control): pass `--repo-trust=untrusted`. In that mode writable operations are denied and network access inside the sandbox is disabled (`--unshare-net`). A local CLI is allowed only for read-only work inside the sandbox and is refused without bubblewrap. The network cut-off covers what runs inside the sandbox: a model request that makewand itself sends from the host (the local endpoint, a cloud API when the API policy allows one, the Codex relay when it is switched on) is outside it. Such a request runs no repository code and writes nothing, but it still sends the prompt to its endpoint. For genuinely hostile code, still run makewand inside a VM, container, or a separate low-privilege user. makewand does **not** claim to safely execute arbitrary hostile third-party code.
+  **不可信的第三方代码**（你无法掌控的克隆仓库）：请加 `--repo-trust=untrusted`。该模式下禁止可写操作，沙箱内断网（`--unshare-net`）。只允许本地 CLI 在沙箱内做只读工作，没有 bubblewrap 时直接拒绝。断网管的是沙箱里运行的进程：makewand 自己从宿主发出的模型请求（本地端点、API 策略允许时的云端 API、开启时的 Codex 接力）不在沙箱内。这类请求不运行仓库里的代码、不写入文件，但提示词仍会发往对应的端点。处理真正敌对的代码，仍请在 VM、容器或独立低权限用户下运行。makewand **不**声称能安全执行任意敌对的第三方代码。
 
 ### Review verdicts and billing / 审查裁决与费用边界
 
@@ -100,8 +100,56 @@ configured key alone neither authorizes a call nor makes an engine usable: under
 limited, logged-out or missing CLI to the API (a logged-out CLI still runs; the other
 cases fail, naming the policy), and `status --probe` reports an engine whose CLI is
 missing and whose key the policy blocks as missing. All five adapters share the same
-policy and dispatch-route reporting helper.
-环境中存在 API key 本身不再授权 Makewand 发起云 API 调用，也不会让引擎变为可用：`subscription_only` 下，claude、codex、agy、grok、muse 的适配器从不把限额、登录失效或未安装的 CLI 转给 API（登录失效时仍运行 CLI，其余情况直接失败并说明被 API 策略阻止），`status --probe` 把未安装 CLI、key 被策略阻止的引擎报告为 missing。五个适配器共用同一策略与派发路线记录入口。
+policy and dispatch-route reporting helper. The one exception is the opt-in Codex
+relay described below, which has its own switch and leaves `api_policy` untouched.
+环境中存在 API key 本身不再授权 Makewand 发起云 API 调用，也不会让引擎变为可用：`subscription_only` 下，claude、codex、agy、grok、muse 的适配器从不把限额、登录失效或未安装的 CLI 转给 API（登录失效时仍运行 CLI，其余情况直接失败并说明被 API 策略阻止），`status --probe` 把未安装 CLI、key 被策略阻止的引擎报告为 missing。五个适配器共用同一策略与派发路线记录入口。唯一的例外是下面这条须单独开启的 Codex 接力，它有自己的开关，不改 `api_policy`。
+
+**Codex direct-API relay (opt-in, off by default).** When `config.json` sets
+`codex_free_api.enabled` together with both confirmations (`server_hard_limit_confirmed`
+and `zero_paid_balance_confirmed`) and a dedicated key file exists at
+`~/.config/makewand/credential-backups/codex/free-api-key` (owned by the user, mode
+`0600`), a *read-only* Codex dispatch whose subscription is limited is answered by one
+request to the OpenAI Responses API instead, while `api_policy` stays
+`subscription_only`. Know what it does before enabling it:
+
+- Only the prompt text is sent. The model gets no tools and cannot read the
+  repository, and the request does not say so: a review whose task names files rather
+  than containing them is answered without the code having been read. The answer
+  comes back on stdout with exit code 0 and the engine is still reported as `codex`.
+  The relay shows only in two stderr lines, in `source: "api"` of the execution
+  evidence, `route: "api"` of the usage ledger and `account_ref: "codex:api:…"` of
+  the call budget ledger.
+- It starts on what the Codex CLI prints for a used-up quota and also for a
+  rate-limit (429) refusal, and before launch when the official quota reading is at
+  its limit. Writable tasks never relay. High-risk reviews relay only with
+  `codex_free_api.allow_high_risk_review`.
+- The key is read from that file alone, never from environment variables, and the
+  directory is masked in every sandbox. `monthly_cap_usd` and `per_call_reserve_usd`
+  bound a local estimate in `codex-free-api-ledger.json`: it keeps totals only, a
+  call that was sent and returned no usage is charged its whole reservation, and
+  removing the file resets the month. The limit that binds is the hard spend limit
+  set on the provider's side.
+
+**Codex 直连 API 接力（须单独开启，默认关闭）。** `config.json` 里设置了
+`codex_free_api.enabled` 和两项确认（`server_hard_limit_confirmed`、
+`zero_paid_balance_confirmed`），并且存在专用密钥文件
+`~/.config/makewand/credential-backups/codex/free-api-key`（属主为当前用户，权限
+`0600`）时，订阅受限的**只读** Codex 派发改由 OpenAI Responses API 的一次请求回答，
+`api_policy` 仍是 `subscription_only`。开启之前请了解它实际做什么：
+
+- 发出去的只有提示词文本。模型没有工具、读不到仓库，请求里也不会告诉它这一点：
+  任务只给文件路径而不附内容的审查，是在没读代码的情况下作答的。答案从标准输出
+  返回，退出码 0，引擎仍显示为 `codex`。能看出走了接力的只有标准错误里的两行提示、
+  执行证据的 `source: "api"`、用量账本的 `route: "api"` 和调用预算账本的
+  `account_ref: "codex:api:…"`。
+- Codex CLI 打印额度用完时触发，打印限流（429）拒绝时同样触发；启动前官方额度读数
+  已到上限时也触发。可写任务从不接力。高风险审查只有设置了
+  `codex_free_api.allow_high_risk_review` 才接力。
+- 密钥只从这个文件读取，从不读环境变量，该目录在所有沙箱里都被遮蔽。
+  `monthly_cap_usd` 与 `per_call_reserve_usd` 约束的是
+  `codex-free-api-ledger.json` 里的本地估算：账本只有合计；已发出但没有返回用量的
+  调用按整笔预留记账；删除该文件会使当月清零。真正起作用的是在服务商一侧设置的
+  硬性消费上限。
 
 Windows code remains in the package but no CI gate runs it since v4.0.0, and native
 Windows execution has never had the Linux sandbox's file, credential or network isolation.

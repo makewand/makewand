@@ -8,9 +8,8 @@ the marker, direct provider invocation, or modification of the executable/policy
 
 `makewand/command_contract.json` is the authoritative list of complete command
 paths, allowed flags (including their value arity), and positional argument
-limits. `scripts/generate_cli_contract.py` generates the Go copy; its `--check`
-mode and the shared `tests/testdata/provider_worker_policy.json` cases keep the
-Python and Go rules consistent. New commands, children, aliases, abbreviated
+limits. The cases in `tests/testdata/provider_worker_policy.json` check it; the
+Go copy and its generator were removed with the Go engine in v4.0.0. New commands, children, aliases, abbreviated
 names/flags, and flags fail closed. Each addition requires a side-effect audit.
 Options may use `--flag=value`, and `-Cdir` is the audited attached short form.
 `--` ends option parsing: e.g. `search -- --probe` searches for literal text and

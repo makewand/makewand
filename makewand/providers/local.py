@@ -96,7 +96,7 @@ def has_active_gpu_training() -> Tuple[bool, str]:
             parts = [p.strip() for p in line.split(",")]
             if len(parts) >= 2:
                 proc = parts[1]
-                if any(k in proc for k in ["python", "train", "torch", "openlimno", "tensorflow"]):
+                if any(k in proc for k in ["python", "train", "torch", "tensorflow"]):
                     vram_str = parts[2] if len(parts) >= 3 else "high"
                     return True, f"PID {parts[0]} ({proc.split('/')[-1]}, {vram_str})"
         return False, ""
@@ -476,7 +476,7 @@ def execute_local_task(
     active_model = model or def_model
 
     # Dynamic VRAM Safety Guard & Priority Invariant:
-    # If host GPU is busy with training tasks (PID 657840) or free VRAM < 12GB,
+    # If host GPU is busy with training tasks or free VRAM < 12GB,
     # strictly offload to CPU (num_gpu=0, 16 threads) so main training NEVER faces CUDA OOM.
     is_training, train_info = has_active_gpu_training()
     free_vram = get_free_gpu_vram_mb()
