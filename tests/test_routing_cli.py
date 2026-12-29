@@ -80,9 +80,13 @@ class RoutingCliTests(unittest.TestCase):
         # The counter of a request idle past the retention period stays in the file until the
         # next transaction. Printing its raised limit stated it for the counter created afresh.
         ledger = self.raised_ledger(time.time() - 3 * 86400)
-        expired = self.route_json("review", "normal", "--simple", "--call-budget-file", str(ledger),
-                                  "--request-id", "raised-42", quota={})
+        common = ("review", "normal", "--simple", "--call-budget-file", str(ledger), "--request-id", "raised-42")
+        expired = self.route_json(*common, quota={})
         self.assertEqual((expired["budget"], expired["request_budget"]), (3, 3))
+        # A ledger the validation cannot judge (an integer past the float range) stops no route.
+        self.raised_ledger(10 ** 400)
+        unreadable = self.route_json(*common, quota={})
+        self.assertEqual((unreadable["budget"], unreadable["request_budget"]), (3, 3))
 
     def raised_ledger(self, last_used):
         ledger = self.base / "calls.json"
