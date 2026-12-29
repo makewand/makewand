@@ -372,6 +372,11 @@ def cmd_route(args) -> None:
         execution_options["no_capacity_wait"] = True
     if getattr(args, "request_id", None):
         budget = int(os.environ.get("MAKEWAND_MAX_MODEL_CALLS") or budget)
+        if os.environ.get("MAKEWAND_MAX_MODEL_CALLS_DEFAULTED"):
+            # Nobody stated a limit: print the one the request has. Printing the default would
+            # state it in the dispatch command and lower a limit the user had approved raising.
+            from makewand.budget_watch import request_maximum
+            budget = request_maximum(args.request_id, getattr(args, "call_budget_file", None)) or budget
         execution_options.update(request_id=args.request_id, request_budget=budget)
         if getattr(args, "call_budget_file", None):
             execution_options["budget_file"] = args.call_budget_file

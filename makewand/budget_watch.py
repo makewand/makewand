@@ -39,6 +39,24 @@ def _number(value):
         return None
 
 
+def request_maximum(request_id, path=None):
+    """The cap this request already has in its selected ledger, read without locks; None without one.
+
+    The copy read goes through the ledger's own retention rule, as `budget request` does:
+    a counter the next transaction would drop is not a cap the request has. Whatever is
+    wrong with the file, there is no cap to report and route goes on with the default.
+    """
+    data = _load(path or layered_budget.default_path())
+    try:
+        from makewand import call_budget, ledger_compaction
+        call_budget._validate(data)
+        ledger_compaction.compact(data)
+        maximum = data["scopes"]["tasks"][request_id]["maximum"]
+    except Exception:  # noqa: BLE001 - validation also raises OverflowError on an integer past the float range
+        return None
+    return maximum if type(maximum) is int and maximum > 0 else None
+
+
 def uncertain_attempts(request_id, path=None):
     """Recent settled UNKNOWN/TIMEOUT receipts in the request's selected ledger."""
     data = _load(path or layered_budget.default_path()) or {}

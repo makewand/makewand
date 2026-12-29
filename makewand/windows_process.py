@@ -347,7 +347,7 @@ def run_windows_subprocess(cmd, timeout=180, cwd=None, input_text=None, stream=F
                          stdin=subprocess.PIPE if input_text is not None else None,
                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT if merge_stderr else subprocess.PIPE,
                          text=False, bufsize=0)
-        provider_process_lease("job_worker", proc.pid)
+        provider_process_lease("job_worker", proc.pid, deadline)
         if scope:
             scope.register_proc(proc)
         pending = {"stdout"}

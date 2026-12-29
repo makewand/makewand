@@ -15,6 +15,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -60,6 +61,41 @@ class RoutingCliTests(unittest.TestCase):
             self.assertIn("--request-id user-42", candidate["command"])
             self.assertIn("--caller codex", candidate["command"])
             self.assertIn("--max-model-calls 5", candidate["command"])
+
+    def test_route_without_a_stated_limit_prints_the_one_the_request_has(self):
+        # After `budget request --set-limit 6`, route still printed --max-model-calls 3;
+        # running the printed command stated 3 and lowered the request's limit again.
+        ledger = self.raised_ledger(time.time())
+        common = ("review", "normal", "--simple", "--call-budget-file", str(ledger))
+        raised = self.route_json(*common, "--request-id", "raised-42", quota={})
+        self.assertEqual((raised["budget"], raised["request_budget"]), (6, 6))
+        self.assertTrue(raised["candidates"])
+        for candidate in raised["candidates"]:
+            self.assertIn("--max-model-calls 6", candidate["command"])
+        self.assertEqual(self.route_json(*common, "--request-id", "new-42", quota={})["budget"], 3)
+        stated = self.route_json(*common, "--request-id", "raised-42", "--max-model-calls", "2", quota={})
+        self.assertEqual(stated["budget"], 2)
+
+    def test_route_does_not_print_the_limit_of_a_request_the_ledger_would_drop(self):
+        # The counter of a request idle past the retention period stays in the file until the
+        # next transaction. Printing its raised limit stated it for the counter created afresh.
+        ledger = self.raised_ledger(time.time() - 3 * 86400)
+        common = ("review", "normal", "--simple", "--call-budget-file", str(ledger), "--request-id", "raised-42")
+        expired = self.route_json(*common, quota={})
+        self.assertEqual((expired["budget"], expired["request_budget"]), (3, 3))
+        # A ledger the validation cannot judge (an integer past the float range) stops no route.
+        self.raised_ledger(10 ** 400)
+        unreadable = self.route_json(*common, quota={})
+        self.assertEqual((unreadable["budget"], unreadable["request_budget"]), (3, 3))
+
+    def raised_ledger(self, last_used):
+        ledger = self.base / "calls.json"
+        ledger.write_text(json.dumps({
+            "schema": 1, "maximum": 1000, "attempts": [],
+            "scopes": {"day": "", "clock": 0, "projects": {}, "machine": {},
+                       "tasks": {"raised-42": {"maximum": 6, "used": 3, "last_used": last_used}}},
+        }), encoding="utf-8")
+        return ledger
 
     def test_untrusted_repo_survives_candidates_and_escalation(self):
         import shlex

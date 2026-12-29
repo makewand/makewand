@@ -124,6 +124,99 @@ class LedgerLockWaitTests(unittest.TestCase):
                 self.reserve(deadline_monotonic=clock.now + 5)
 
 
+    def test_settlement_outlasts_a_lock_held_longer_than_five_seconds(self):
+        # A ledger lock held for seven seconds while the provider finished turned a
+        # completed call into UNKNOWN and its answer was not printed.
+        attempt = self.reserve()
+        call_budget.start(attempt, budget_file=str(self.ledger), max_model_calls=4)
+        clock = FakeClock()
+        clock.target = clock.now + 20
+        outcome = {}
+
+        def settle():
+            try:
+                call_budget.release_unstarted(attempt, budget_file=str(self.ledger), max_model_calls=4)
+                outcome["released"] = call_budget.complete(
+                    attempt, True, 1.0, result_status="PASSED", budget_file=str(self.ledger), max_model_calls=4)
+            except call_budget.BudgetError as error:
+                outcome["error"] = error
+                clock.passed.set()
+
+        with patch.object(call_budget, "time", clock.module()):
+            with self.held_ledger_lock():
+                worker = threading.Thread(target=settle)
+                worker.start()
+                self.assertTrue(clock.passed.wait(30))
+            worker.join(30)
+        self.assertFalse(worker.is_alive())
+        self.assertNotIn("error", outcome)
+        self.assertIn("released", outcome)
+
+    def outlast(self, transaction):
+        """Run one transaction against a lock that is held until 20 seconds have passed."""
+        clock = FakeClock()
+        clock.target = clock.now + 20
+        outcome = {}
+
+        def run():
+            try:
+                transaction(clock)
+            except call_budget.BudgetError as error:
+                outcome["error"] = error
+                clock.passed.set()
+
+        with patch.object(call_budget, "time", clock.module()):
+            with self.held_ledger_lock():
+                worker = threading.Thread(target=run)
+                worker.start()
+                self.assertTrue(clock.passed.wait(30))
+            worker.join(30)
+        self.assertFalse(worker.is_alive())
+        return outcome
+
+    def test_each_transaction_after_launch_outlasts_the_lock_on_its_own(self):
+        arguments = dict(budget_file=str(self.ledger), max_model_calls=4)
+        for name, transaction in (
+            ("complete", lambda attempt, clock: call_budget.complete(attempt, True, 1.0, result_status="PASSED", **arguments)),
+            ("worker", lambda attempt, clock: call_budget.lease_update(attempt, "worker", os.getpid(), **arguments)),
+            ("job_worker", lambda attempt, clock: call_budget.lease_update(attempt, "job_worker", os.getpid(), **arguments)),
+            ("stopped", lambda attempt, clock: call_budget.lease_update(attempt, "stopped", **arguments)),
+        ):
+            with self.subTest(name):
+                attempt = self.reserve()
+                call_budget.start(attempt, **arguments)
+                self.assertNotIn("error", self.outlast(lambda clock: transaction(attempt, clock)))
+
+    def test_registering_a_running_process_waits_for_the_lock_within_its_deadline(self):
+        arguments = dict(budget_file=str(self.ledger), max_model_calls=4)
+        attempt = self.reserve()
+        call_budget.start(attempt, **arguments)
+        self.assertNotIn("error", self.outlast(lambda clock: call_budget.lease_update(
+            attempt, "worker", os.getpid(), deadline=clock.now + 600, **arguments)))
+
+    def test_registering_a_running_process_stops_waiting_at_its_deadline(self):
+        # The deadline of a running command is not checked while its registration waits for
+        # the lock: with 10 seconds to run it was allowed 60.
+        arguments = dict(budget_file=str(self.ledger), max_model_calls=4)
+        for action in ("worker", "job_worker"):
+            for remaining, low, high in ((10, 9, 12), (1, 4, 6)):  # never less than the usual five
+                with self.subTest(action=action, remaining=remaining):
+                    attempt = self.reserve()
+                    call_budget.start(attempt, **arguments)
+                    clock = FakeClock()
+                    with patch.object(call_budget, "time", clock.module()), self.held_ledger_lock():
+                        with self.assertRaises(call_budget.BudgetDeadlineError):
+                            call_budget.lease_update(attempt, action, os.getpid(), deadline=clock.now + remaining, **arguments)
+                    self.assertTrue(low <= clock.now - 1000.0 <= high, clock.now - 1000.0)
+
+    def test_other_transactions_without_a_deadline_still_give_up_after_five_seconds(self):
+        attempt = self.reserve()
+        clock = FakeClock()
+        with patch.object(call_budget, "time", clock.module()), self.held_ledger_lock():
+            with self.assertRaises(call_budget.BudgetDeadlineError):
+                call_budget.start(attempt, budget_file=str(self.ledger), max_model_calls=4)
+        self.assertLessEqual(clock.now - 1000.0, 6)
+
     def test_an_expired_deadline_starts_no_io(self):
         with self.assertRaises(call_budget.BudgetDeadlineError):
             self.reserve(deadline_monotonic=time.monotonic() - 1)

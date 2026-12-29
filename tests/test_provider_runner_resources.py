@@ -40,7 +40,7 @@ class ProviderRunnerResourceTests(unittest.TestCase):
             processes.append(proc)
             return proc
 
-        def lease(action, pid=None):
+        def lease(action, pid=None, deadline=None):
             if action == "stopped":
                 raise BudgetConfigError("capacity state lost")
 

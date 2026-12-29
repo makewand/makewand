@@ -155,7 +155,8 @@ def _is_bwrap_command(cmd) -> bool:
     while idx < n:
         name = os.path.basename(str(cmd[idx]))
         if name == "bwrap":
-            return "--" in (str(arg) for arg in cmd[idx + 1:])
+            # sandbox.wrap_bwrap appends the command with no "--" before it.
+            return True
         if name not in _SANDBOX_WRAPPER_BINS:
             return False
         idx += 1
@@ -581,7 +582,7 @@ def run_subprocess(
             **popen_kwargs
         )
         launched_at = time.monotonic()
-        provider_process_lease("worker", proc.pid)
+        provider_process_lease("worker", proc.pid, deadline)
         if scope:
             scope.register_proc(proc)
         selector = selectors.DefaultSelector()
