@@ -21,7 +21,7 @@ ENVFILE="$HOME/.config/muse/env"
 # 探测端口必须在 slice 外可连,否则"连不上"证明不了管控生效。
 tcp_ok() { timeout 2 bash -c "exec 3<>/dev/tcp/127.0.0.1/$1" 2>/dev/null; }
 in_slice_tcp_ok() {
-  systemd-run --user --scope --quiet --slice=muse --collect -- \
+  systemd-run --user --scope --quiet --slice=muse --collect --expand-environment=no -- \
     timeout 2 bash -c "exec 3<>/dev/tcp/127.0.0.1/$1" 2>/dev/null
 }
 guard_verified() {
@@ -52,7 +52,7 @@ args=()
 
 # 内存上限:muse.slice 本身没有上限(MemoryMax=infinity),失控时会拖垮整机
 # (见 ~/.claude/CLAUDE.md「临时/探针脚本必须带内存上限」)
-exec systemd-run --user --scope --quiet --slice=muse --collect \
+exec systemd-run --user --scope --quiet --slice=muse --collect --expand-environment=no \
   -p MemoryMax="${MUSE_MEM:-16G}" -p MemorySwapMax=0 \
   --setenv=http_proxy="$PROXY"  --setenv=https_proxy="$PROXY" \
   --setenv=HTTP_PROXY="$PROXY"  --setenv=HTTPS_PROXY="$PROXY" \

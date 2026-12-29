@@ -117,6 +117,21 @@ class TestUnsafeHostExecGate(HostExecCase):
         mode = stat.S_IMODE((self.cfg_dir / sandbox.UNSAFE_HOST_EXEC_AUDIT_FILE).stat().st_mode)
         self.assertEqual(mode, 0o600)
 
+    def test_untrusted_repository_never_runs_on_the_host(self):
+        # The acknowledged host fallback is for trusted work; `makewand sandbox --repo-trust
+        # untrusted` passed no trust level and ran on the host like any other command.
+        self.write_config(self.valid_ack())
+        with self.env("1"), patch("sys.stderr", io.StringIO()) as err:
+            ret, _out, message, category = run_in_sandbox(
+                ["bash", "-c", f"echo ran > {self.marker}"], workspace=str(self.ws),
+                readonly=True, allow_network=False, repo_trust="untrusted")
+        self.assertEqual(category, "SandboxUnavailable")
+        self.assertNotEqual(ret, 0)
+        self.assertFalse(self.marker.exists())
+        self.assertEqual(self.audit_lines(), [])
+        self.assertIn("--repo-trust=untrusted", message)
+        self.assertIn("--repo-trust=untrusted", err.getvalue())
+
     def test_ack_bound_to_other_host_or_old_version_is_refused(self):
         for bad in (
             {"unsafe_host_exec_ack_host": "some-other-machine"},

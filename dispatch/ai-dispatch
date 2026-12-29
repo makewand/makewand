@@ -97,7 +97,7 @@ if [[ "$MODE" == rw ]]; then
 fi
 
 if ((DRY == 0)); then
-  { command -v systemd-run >/dev/null && systemd-run --user --scope --quiet --collect -- true 2>/dev/null; } \
+  { command -v systemd-run >/dev/null && systemd-run --user --scope --quiet --collect --expand-environment=no -- true 2>/dev/null; } \
     || die "systemd-run --user 不可用(没有用户 bus?),不在无内存上限的情况下运行" 7
 fi
 
@@ -238,7 +238,7 @@ if [[ "$ENGINE" != muse ]]; then
   # scope 起固定名字、不加 --collect:事后才能查到 Result=oom-kill(退出码判断不可靠:
   # 内核只杀最大的子进程时引擎可能照常退出 0);成功的 scope 会被 systemd 自动回收
   SCOPE="aid-$ID.scope"
-  WRAP=(systemd-run --user --scope --quiet --unit="aid-$ID"
+  WRAP=(systemd-run --user --scope --quiet --expand-environment=no --unit="aid-$ID"
         -p "MemoryMax=${AI_DISPATCH_MEM:-16G}" -p MemorySwapMax=0 -- "${WRAP[@]}")
 fi
 FULL=(env "${SCRUB[@]}" "${WRAP[@]}" "${CMD[@]}")
