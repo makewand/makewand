@@ -1,8 +1,8 @@
 # Makewand (魔杖) v4.0.0
 
-> **多模型编程订阅联合调度与红队自愈体系** (Unified Multi-Model Subscription Orchestrator)  
+> **多模型编程订阅联合调度与独立审查** (Unified Multi-Model Subscription Orchestrator)  
 > 官方网站：[https://makewand.org](https://makewand.org) · 备用镜像：[https://makewand.com](https://makewand.com)  
-> 统合调用本机 **Antigravity (Google AI Pro)**、**Claude Code**、**Codex CLI (OpenAI)**、**Grok Build**、**Muse Code** 与其他已配置工具，提供订阅优先调度、显式付费 API 策略、跨模型审查与自愈回环。
+> 统合调用本机 **Antigravity (Google AI Pro)**、**Claude Code**、**Codex CLI (OpenAI)**、**Grok Build**、**Muse Code** 与其他已配置工具，提供订阅优先调度、显式付费 API 策略和跨模型独立审查。
 
 ```bash
 # 🚀 官方一键快速安装
@@ -16,15 +16,15 @@ curl -fsSL https://makewand.org/install.sh | bash
 ## 🌟 核心特性 (Key Features)
 
 - **🌐 官方网站与文档中心**：托管于 Cloudflare Pages 全球边缘网络（[makewand.org](https://makewand.org) / [makewand.com](https://makewand.com)），提供完整手册。
-- **🔌 全生态工具自适应拓扑**：根据已安装工具、显式启用配置和健康缓存选择实现与审查引擎。只有一个工具时使用单独的只读复审调用，仍需测试及有效裁决。
-- **💰 明确的 API 费用策略**：默认 `subscription_only`，禁止 Makewand 直接调用云 API，即使环境中已有 API key 也不会自动转为付费回退。设置 `MAKEWAND_API_POLICY=allow_paid` 或配置 `"api_policy": "allow_paid"` 才允许按量计费的 API 与回退；订阅 CLI 限额、登录失效或未安装时，也只有在 `allow_paid` 下才转用已配置的 API key，否则这类引擎不算可用。`makewand status` 展示当前策略。官方 CLI 自身的计费模式、订阅配额和本机资源消耗仍由相应工具及配置决定。
+- **🔌 全生态工具自适应拓扑**：根据已安装工具、显式启用配置和健康缓存选择实现与审查引擎。只有一个工具时使用单独的只读复审调用，仍需有效裁决。
+- **💰 明确的 API 费用策略**：默认 `subscription_only`，禁止 Makewand 直接调用云 API，即使环境中已有 API key 也不会自动转为付费回退。设置 `MAKEWAND_API_POLICY=allow_paid` 或配置 `"api_policy": "allow_paid"` 才允许按量计费的 API 与回退；订阅 CLI 限额、登录失效或未安装时，也只有在 `allow_paid` 下才转用已配置的 API key，否则这类引擎不算可用。唯一的例外是须单独开启、默认关闭的 Codex 直连 API 接力：它有自己的开关，不改 `api_policy`，开启后 Codex 订阅额度用完或被限流时，只读任务的提示词会改发到一个 API 端点（模型没有工具、读不到仓库），详见 [SECURITY.md](SECURITY.md)。`makewand status` 展示当前策略。官方 CLI 自身的计费模式、订阅配额和本机资源消耗仍由相应工具及配置决定。
 - **⚡ 额度感知与自适应降级 (Quota-Aware Routing)**：
   - 额度按当前账号、模型和实际窗口处理；Codex 支持官方只读额度查询。缺少官方读数时显示未知，本地调用计数不换算成订阅余量。
   - 限额与登录失效只依据各 CLI 自己打印的消息判定（`makewand/cli_message_catalog.json`），模型回答、工具输出或提示回显中的相同字样不算。
   - 在已启用且可用的候选引擎间回退；额度、认证或审查失败可能阻止交付。
 - **🛡️ 跨模型独立红队审查 (Cross-Model Review)**：
   - 审查在只读沙箱中运行，优先采用与实现者不同的引擎。
-  - 审查必须给出结构化 `MAKEWAND_VERDICT`，并与经过测试的具体产物绑定。
+  - 审查必须给出结构化 `MAKEWAND_VERDICT`，并与被审的具体候选（差异的摘要）绑定；审查期间候选变了，裁决作废。
 - **🚀 无头执行与跨平台沙箱约束**：写入任务在必需的 Bubblewrap (bwrap) 沙箱内运行官方 CLI；沙箱不可用时遵循 fail-closed 拒绝执行。bwrap 沙箱依赖 Linux 内核命名空间。没有沙箱时（如 macOS），**包括只读审查 `makewand review` 在内的所有 provider 调用**都需要显式配置 `MAKEWAND_UNSAFE_HOST_EXEC=1` 并完成一次交互确认（所有宿主执行审计至 `unsafe_exec_audit.jsonl`），或改在装有 bwrap 的 Linux 容器/虚拟机中运行。
 - **📡 实时流式输出**：支持 `--stream` 参数，带模型专属色彩前缀逐行流式呈现。
 
@@ -142,11 +142,11 @@ makewand mark codex 6h --reason 429
 makewand outcome codex 2 implement pass --model gpt-6-astra --effort high
 ```
 
-`route <类型> <难度>` 的类型为 review、implement、test、research、doc，难度为 mechanical、normal、hard。默认按模型和推理深度选择够用的档位（1–3），跳过策略文件 `~/.config/mw-hub/policy`（或 `MW_HUB_POLICY`）里暂停的工具及周用量达到阈值的 codex/claude（两者默认 100%）。`mark` 标记期内的工具排在后面。路由按 `outcome` 记录的通过率用 Thompson 采样排序。`--self <工具>` 把与你同家的候选排在最后，`--not <工具>` 排除与该工具同家族的候选，`--tier N` 指定起始档，`--risk high` 从最强档起，`--json` 输出全部候选。派活命令自带的时限见下文“调用与资源预算”。
+`route <类型> <难度>` 的类型为 review、implement、test、research、doc，难度为 mechanical、normal、hard。默认按模型和推理深度选择够用的档位（1–3），审查一律从第 3 档（强档）起，跳过策略文件 `~/.config/mw-hub/policy`（或 `MW_HUB_POLICY`）里暂停的工具及周用量达到阈值的 codex/claude（两者默认 100%）。`mark` 标记期内的工具排在后面。路由按 `outcome` 记录的通过率用 Thompson 采样排序。`--self <工具>` 把与你同家的候选排在最后，`--not <工具>` 排除与该工具同家族的候选，`--tier N` 指定起始档，`--risk high` 从最强档起，`--json` 输出全部候选。派活命令自带的时限见下文“调用与资源预算”。
 
 `--simple` 从各工具的本地模型目录中按档位最多选一个候选，AGY 只选原生 Gemini。目录更新后，再次运行路由即可使用新型号。已有目录但没有合适型号时跳过该工具，缺少目录时由工具适配器在派发时解析档位。普通复审可用 `--rereview --review-author <实际实现模型>` 排除实现方家族，也可重复指定 `--exclude-review-family`。升档提示会保留这些限制。
 
-`route` 和 Python 订阅 CLI 启动还共用当前账号/模型的额度检查：真实拒绝记录与官方各时间窗口分别保留，默认保留 0%，正余额仍可派发，0% 或供应商拒绝会停止。可用 `MAKEWAND_QUOTA_RESERVE_PERCENT` 显式保留余量，或在策略文件中为 Codex 和 Claude 分别设置周用量上限。模型子限额只影响相应模型，AGY 的 Gemini 限流不会推断为 Opus/Sonnet 没额度；`mark` 仍是用户明确设置的整工具暂停。Codex 通过只读 `account/rateLimits/read` 查询实际窗口，不发送生成请求；未知桶不会冒充模型或共享额度。未观察到额度、身份或重置后新状态时显示未知；本地削峰与并发保护继续独立生效。
+`route` 和 Python 订阅 CLI 启动还共用当前账号/模型的额度检查：真实拒绝记录与官方各时间窗口分别保留，默认保留 0%，正余额仍可派发，0% 或供应商拒绝会停止。可用 `MAKEWAND_QUOTA_RESERVE_PERCENT` 显式保留余量，或在策略文件中为 Codex 和 Claude 分别设置周用量上限。模型子限额只影响相应模型，AGY 的 Gemini 限流不会推断为 Opus/Sonnet 没额度；`mark` 的标记按整个工具记，只提醒并把它排在后面，不拦截。Codex 通过只读 `account/rateLimits/read` 查询实际窗口，不发送生成请求；未知桶不会冒充模型或共享额度。未观察到额度、身份或重置后新状态时显示未知；本地削峰与并发保护继续独立生效。
 
 `mark <工具> <时长>` 的时长为 d/h/m/s 组合（如 `6h`、`93h17m`、`2d`，最长 365 天），`--reason` 可选。`outcome <工具> <档> <类型> pass|fail` 可附 `--model`、`--effort`、`--seconds`、`--calls`。标记与成绩保存在 makewand 私有状态目录的 `routing/` 下（`MAKEWAND_ROUTING_DIR` 可改）。三个命令都不调用模型；在 provider worker（`MAKEWAND_PROVIDER_WORKER=1`）内被拒绝。
 
@@ -167,7 +167,7 @@ makewand codex --model gpt-6-astra --effort medium -C <目录> -f <任务文件>
 
 带 `--request-id` 时默认上限 3 次；同一请求 ID 跨会话、跨工具共用计数。`makewand budget request --request-id <ID> --json` 查看用量，用户明确同意后用 `--set-limit` 调整。
 
-`makewand route <类型> <难度> --self <你>` 输出的命令已带好时限和 `--readonly`；Codex 审查默认 1800 秒，其他审查按难度 900/1800/5400 秒。`route` 和 `status` 会在 Codex、Claude 周额度按目前速度来不及撑到重置时给出预计到线时间。
+`makewand route <类型> <难度> --self <你>` 输出的命令已带好时限和 `--readonly`；审查一律从强档起，时限 5400 秒，其中 Codex 审查 1800 秒；test、research、doc 按难度和档位取 900/1800/5400 秒，implement 取 1200/3600/10800 秒。`route` 和 `status` 会在 Codex、Claude 周额度按目前速度来不及撑到重置时给出预计到线时间。
 
 设置 `MAKEWAND_EXECUTION_EVENTS_FILE=/tmp/task-events.jsonl` 可记录执行事件。
 

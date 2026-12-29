@@ -9,7 +9,31 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+- 在 Claude Code 会话里跑测试不再有 25 项假失败。命令行会从调用方的会话变量推断 `--caller`，测试隔离原来没有清掉 `CLAUDE_CODE_*`。
+
+- 文档与实现对齐。SECURITY.md 写明 Codex 直连 API 接力的开关、触发条件、发出去的内容和辨认办法，宿主降级时环境变量原样继承并逐次审计，以及不可信模式的断网不含 makewand 自己从宿主发出的模型请求。README 和技能说明里的审查档位、时限按现在的实际值改写（审查一律第 3 档，5400 秒，Codex 审查 1800 秒）。`docs/EXECUTION_CONTRACT.md` 删去讲 v4.0.0 已移除功能的段落，预算一节按现行行为改写。SUPPORT.md 的版本表更新为主线受支持、`v3.3.x` 不再受支持。删除 23 个讲已移除功能的评估和验证文档，仍可在 git 历史里查看。本地负载检查的进程关键字去掉一个主机专有的名字。
+
 - 交给各家 CLI 的提示词和沙箱里的命令参数原样传递。给沙箱加内存上限用的是 `systemd-run --user --scope`；systemd 258 起默认会改写 scope 的命令参数：`${名字}` 换成调用方环境里的值（未定义则换成空），`$$` 换成 `$`。不超过 32 KiB 的提示词作为命令行参数交给 `agy`、`codex`、`claude`、`muse`、`grok`、`aider` 时会被改写，且提示词中出现的环境变量名可能被替换为宿主环境值发给外部模型。现在在支持 `--expand-environment`（systemd 254 起）时对 scope 与可用性探测统一加上 `--expand-environment=no`；仅当 `systemd-run --help` 成功返回含 `--scope` 且不含 `--expand-environment` 的帮助时才省略该选项，探测异常或非零退出时仍按带 `--expand-environment=no` 探测 scope 且不降级为无保护 scope。Muse 自带的 scope 复用同一选项并在无法确认安全时 fail-closed 拒绝启动。Go 侧 `internal/processjob` 的同类调用暂未修改。
+
+- 以下十条是 11-30 到 12-15 合并时没有记入的改动，按提交补记。`route --simple` 从本机型号目录选型号，并保留审查的排除项。
+
+- Gemini 4 各型号按家族分档；AGY 里第三方模型的 429 只影响那个模型，不连带原生 Gemini；Codex 的错误写入遥测；`status` 和账本压缩的几处修复。
+
+- `budget request --set-limit` 不必再重复写 `--max-model-calls`。
+
+- 新增 Codex 直连 Responses API 接力，须单独开启，默认关闭：Codex 订阅额度用完或被限流时，只读任务的提示词改发到配置的 API 端点。开关、范围和辨认办法见 SECURITY.md。
+
+- 复审路由可以带 `--exclude-review-family`，并能选到当前的强档型号；Claude 的额度拒绝按整个账号记，不再只算单个型号；成绩与调用记录关联时跳过已回收的行。
+
+- 审查相关的参数放宽，Muse 的拒绝记录保留更久，审查判 fail 的记账加了防护，慢的候选降权，`--caller` 可以从调用方的环境推断，以及其他几处命令行改进。
+
+- 模型没启动就失败的启动错误退回这次调用的计数；bwrap 自身的退出归为沙箱启动失败；账本里进程已退出却停在“已启动”的行会被压缩；只读环境下也能用 `budget request` 查看预算。
+
+- 审查一律从第 3 档（强档）起选，不再按难度从低档起；`route` 打印的审查时限随之为 5400 秒，Codex 审查 1800 秒。文档和 CI 与主线对齐。
+
+- 已退出的进程留下的容量占用行会被回收，不再占着并发名额；配置了容量策略时默认使用分层调用账本。
+
+- 宿主侧运行的 git 命令不再执行仓库配置里的钩子、fsmonitor 和外部差异驱动；裸仓库加链接工作树的布局可以进沙箱；API 和本地模型的回答默认只作为文本返回，不自动写进工作区。
 
 - `budget request` 查一个还没有放行过调用的请求时，报错写明原因和做法：这个账本里还没有它的调用；上限在第一次派发时按 `--max-model-calls` 建立（带 `--request-id` 时默认 3），之后才能查看或调整；派发时用了 `--call-budget-file` 的要带同一个；再核对 ID 拼写。报错里会显示查的是哪个账本。原来只有一句“request ID is not present in the shared ledger”，10-21 到 11-29 各会话约 36 次在派发前去查或调预算，碰到后反复重试。预算的行为没有改。
 

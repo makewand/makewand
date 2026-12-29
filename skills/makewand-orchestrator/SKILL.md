@@ -38,7 +38,7 @@ makewand route review normal --self <你> --not <实现方> --request-id <ID> --
 
 改用独立子代理时也先核对该入口当前可用的型号和推理档。高风险选当前强档并使用独立只读上下文。同家族的不同代际仍属同一家族；获准回退时也选择当前强档。交付时记录派发型号、推理档和回退依据，并核对完整候选哈希与 nonce。实际执行型号以可取得的运行证据为准。
 
-类型可为 review/implement/test/research/doc，难度为 mechanical/normal/hard。先选够用的最便宜档，验收失败再升档；高风险直接强档，审查尽量跨模型家族。route 不调用模型，会避开暂停、官方当前读数显示已用完的额度及本请求已记录的操作失败；额度标记和以前的拒绝记录只是提醒（2026-11-27）：对应的工具或模型排在后面并注明原因，照样可以派，直接派发时也只打印一行提醒，能不能用以供应商当场的答复为准；首轮审查不派 Grok，复审轮可以用任何模型（`makewand review` 也不再默认用它）；agy credits 保持禁用。
+类型可为 review/implement/test/research/doc，难度为 mechanical/normal/hard。实现、测试、调研和文档先选够用的最便宜档，验收失败再升档；审查一律从第 3 档强档起，高风险直接强档，审查尽量跨模型家族。route 不调用模型，会避开暂停、官方当前读数显示已用完的额度及本请求已记录的操作失败；额度标记和以前的拒绝记录只是提醒（2026-11-27）：对应的工具或模型排在后面并注明原因，照样可以派，直接派发时也只打印一行提醒，能不能用以供应商当场的答复为准；首轮审查不派 Grok，复审轮可以用任何模型（`makewand review` 也不再默认用它）；agy credits 保持禁用。
 
 用户指定最新型号时，先用 `makewand models --json` 核对当前账号的可见模型，再看 `route --json` 中符合档位、额度和家族约束的候选。路由顺序考虑档位、额度和历史验收。显式的 `--model` 会固定型号，复用旧命令前先核对这一项。AGY 型号用 CLI 列出的完整 ID；必要时用 `makewand models --refresh` 更新 AGY 列表。
 
@@ -48,7 +48,7 @@ makewand route review normal --self <你> --not <实现方> --request-id <ID> --
 
 `makewand budget request --request-id <ID> --json` 查看已用计数。只有用户明确同意扩大额度后，才可用 `makewand budget request --request-id <ID> --set-limit <N> --max-model-calls <N>` 调整原上限，每次只加用户同意的次数。加之前先用 `makewand outcome <审查方> <档> review pass --candidate-verdict fail --request-id <ID> --candidate-hash <SHA256>`（另带 `--model`、`--effort` 和实测 `--seconds`/`--calls`）记下上一轮：审查工作记 pass 表示你核实了它找到的缺陷，候选记 fail；没有这条记录不加次数。之后的 route 和派发命令都带新总额 `--max-model-calls <N>`，带旧总额会把上限压回去；保留 ID 和已用计数，不退款、不另建请求。
 
-始终指定 `--cwd`，沿用 route 的 timeout、total-timeout 和仓库信任级别，审查保持 readonly。review/test/research/doc 三档为 900/1800/5400 秒，implement 为 1200/3600/10800 秒。Codex 审查默认最多 1800 秒，显式总时限优先。只给 total-timeout 时单次跟随，都不给时默认 1800 秒。按实际模型和推理深度选够用的档位。已有同一任务在运行时，后台等它完成。只读审查在同一项目、同一请求里可以并行；会改文件的任务独占项目，和只读审查也互相等待。同项目或账号已占满时，避免重复排队。
+始终指定 `--cwd`，沿用 route 的 timeout、total-timeout 和仓库信任级别，审查保持 readonly。test/research/doc 三档为 900/1800/5400 秒，implement 为 1200/3600/10800 秒。审查固定在第 3 档，时限 5400 秒，其中 Codex 审查最多 1800 秒，显式总时限优先。只给 total-timeout 时单次跟随，都不给时默认 1800 秒。按实际模型和推理深度选够用的档位。已有同一任务在运行时，后台等它完成。只读审查在同一项目、同一请求里可以并行；会改文件的任务独占项目，和只读审查也互相等待。同项目或账号已占满时，避免重复排队。
 
 ## 判定与记账
 
