@@ -309,7 +309,7 @@ class RouteRestoreTests(unittest.TestCase):
             skipped = _mark_reason(self.mark, time.time())
         result = type("R", (), {"skipped": [("codex", skipped)] if skipped else []})()
         with patch.object(route_cli, "OutcomeLedger", return_value=self.ledger), \
-                patch("makewand.model_quota.quota_reason", return_value=gate), \
+                patch("makewand.model_quota.official_quota_reason", return_value=gate), \
                 patch("makewand.codex_reset_credit.restore_quota", return_value=restored) as restore:
             answer = route_cli._restore_codex_reset(self.policy, result, not_tool)
         return answer, restore
@@ -327,7 +327,7 @@ class RouteRestoreTests(unittest.TestCase):
         self.ledger.mark("codex", self.mark.until, self.mark.reason)
         result = type("R", (), {"skipped": [], "reminders": [("codex", _mark_reason(self.mark, time.time()))]})()
         with patch.object(route_cli, "OutcomeLedger", return_value=self.ledger), \
-                patch("makewand.model_quota.quota_reason", return_value=None), \
+                patch("makewand.model_quota.official_quota_reason", return_value=None), \
                 patch("makewand.codex_reset_credit.restore_quota", return_value=True) as restore:
             self.assertTrue(route_cli._restore_codex_reset(self.policy, result, None))
         restore.assert_called_once_with("route")
@@ -345,6 +345,19 @@ class RouteRestoreTests(unittest.TestCase):
     def test_a_route_blocked_by_the_gate_redeems(self):
         answer, restore = self._restore("部分模型受限（m）：limit", marked=False, gate="limit")
         self.assertTrue(answer)
+        restore.assert_called_once_with("route")
+
+    def test_a_stored_refusal_does_not_hide_the_gate_from_the_restore_check(self):
+        # With a refusal on record, the check compared the route's skip reason (the official
+        # gate) with the refusal's text and returned without redeeming.
+        from makewand import route_cli
+        result = type("R", (), {"skipped": [("codex", "整个 codex 账号的额度窗口已达保护阈值（已用 100%）")]})()
+        with patch.object(route_cli, "OutcomeLedger", return_value=self.ledger), \
+                patch("makewand.model_quota.stored_refusal_reason", return_value="当前账号/模型额度受限"), \
+                patch("makewand.model_quota.official_quota_reason",
+                      return_value="整个 codex 账号的额度窗口已达保护阈值（已用 100%）"), \
+                patch("makewand.codex_reset_credit.restore_quota", return_value=True) as restore:
+            self.assertTrue(route_cli._restore_codex_reset(self.policy, result, None))
         restore.assert_called_once_with("route")
 
     def test_nothing_is_spent_when_this_route_would_not_use_codex(self):

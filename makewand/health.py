@@ -56,8 +56,26 @@ STATUS_TTL_SECONDS = {
 REGION_BLOCK_TTL_SECONDS = 6 * 3600
 # The real agy probe is pinned to a native Gemini model: probing with an
 # Opus/Sonnet proxy model would spend the wrong quota and prove nothing
-# about the native Gemini path.
-AGY_PROBE_MODEL = "gemini-3.8-flash-low"
+# about the native Gemini path. This one is the fallback when agy's local
+# catalog names none (agy_probe_model); agy dropped the 3.8 models it used to be.
+AGY_PROBE_MODEL = "gemini-4-hydrogen-low"
+
+
+def agy_probe_model() -> str:
+    """The native Gemini model the real probe names: the one a cheapest-tier simple route
+    picks from agy's local catalog (a cache read, `agy models` is not run), else AGY_PROBE_MODEL.
+    A probe that names a model agy no longer has says nothing about the login or the region."""
+    try:
+        from makewand.route_select import _load_discovered_efforts
+        from makewand.routing_catalog import candidates
+        discovered = _load_discovered_efforts()
+        if discovered and discovered.get("agy"):
+            for row in candidates(1, discovered=discovered):
+                if row.provider == "agy" and row.model:
+                    return row.model
+    except Exception:  # noqa: BLE001 - a catalog problem must not stop the probe
+        pass
+    return AGY_PROBE_MODEL
 # Upper bound on an entry's own "ttl_seconds" (the longest any writer sets is
 # REGION_BLOCK_TTL_SECONDS): a damaged value cannot exclude a provider forever.
 FAILURE_TTL_MAX_SECONDS = 24 * 3600
@@ -1738,14 +1756,15 @@ def _probe_agy_for_real(*, repo_trust: str = "trusted", cwd: Optional[str] = Non
     now = datetime.now().isoformat()
     mode = "hybrid" if api_relay_available("agy") else "subscription"
     t = _resolve_probe_timeout("agy", timeout or 60, tier="fast", effort="low")
+    probe_model = agy_probe_model()
     command = ["agy", "-p", "echo ok", "--print-timeout", f"{t}s", "--disable-slash-commands", "--mode", "plan",
-               "--model", AGY_PROBE_MODEL]
+               "--model", probe_model]
     code, out, err, ex = _run_model_probe("agy", command, timeout=t, repo_trust=repo_trust, cwd=cwd)
     combined = f"{out}\n{err}"
     limited, reason, resets = parse_agy_quota(combined)
     if limited:
         from makewand.model_quota import refusal
-        entry = dict(refusal("agy", reason, resets, AGY_PROBE_MODEL), mode=mode, source="probe", verified=True)
+        entry = dict(refusal("agy", reason, resets, probe_model), mode=mode, source="probe", verified=True)
         return dict(entry, quota_limits=[entry])
     failure = classify_agy_failure(combined)
     if failure:
@@ -1823,7 +1842,7 @@ def get_or_update_status(force_probe: bool = False, *, repo_trust="trusted", cwd
             previous = cache.get(model)
             if model == "agy":
                 from makewand.model_quota import projected_status
-                previous = projected_status(model, previous, AGY_PROBE_MODEL)
+                previous = projected_status(model, previous, agy_probe_model())
             probed = (probe_model(model) if repo_trust == "trusted" and cwd is None
                       else probe_model(model, repo_trust=repo_trust, cwd=cwd))
             if (model == "agy" and probed.get("status") == "healthy" and probed.get("verified") is False

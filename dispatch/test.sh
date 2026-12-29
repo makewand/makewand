@@ -50,15 +50,18 @@ if [[ "${AI_DISPATCH_TEST_LIVE_SYSTEMD:-0}" != 1 ]]; then
   cat > "$W/stubs/systemd-run" <<'STUB'
 #!/usr/bin/env bash
 set -eu
-memory=0; swap=0
+memory=0; swap=0; verbatim=0
 while (($#)); do
   case "$1" in
     MemoryMax=*) memory=1 ;;
     MemorySwapMax=0) swap=1 ;;
+    --expand-environment=no) verbatim=1 ;;
     --) shift; break ;;
   esac
   shift
 done
+# systemd 258 and later expand ${NAME} and $$ in a scope's command unless told not to.
+[[ "$verbatim" == 1 ]] || exit 8
 [[ "$1" == true ]] && exit 0
 [[ "$memory" == 1 && "$swap" == 1 ]] || exit 7
 [[ "${STUB_MODE:-}" == oom ]] && exit 137

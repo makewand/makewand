@@ -4298,6 +4298,7 @@ def run_in_sandbox(
     enable_seccomp: bool = True,
     provider_name: Optional[str] = None,
     input_text: Optional[str] = None,
+    repo_trust: str = "trusted",
 ) -> Tuple[int, str, str, Optional[str]]:
     """
     Executes a command inside the bubblewrap sandbox with optional Seccomp-BPF filtering.
@@ -4339,9 +4340,9 @@ def run_in_sandbox(
             pass_fds = ()
             try:
                 authorize_unsandboxed_launch(provider_name or "", cmd, os.path.abspath(workspace),
-                                             readonly, context=audit_context)
-            except SandboxUnavailableError:
-                msg = (
+                                             readonly, repo_trust, context=audit_context)
+            except SandboxUnavailableError as exc:
+                msg = str(exc) if repo_trust == "untrusted" else (
                     "Bubblewrap (bwrap) sandbox is not available and unsafe host execution is not acknowledged "
                     "(MAKEWAND_UNSAFE_HOST_EXEC=1 alone never enables it). Execution blocked for security."
                 )

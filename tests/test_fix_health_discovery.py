@@ -685,7 +685,9 @@ class TestAgyProbeSandbox(unittest.TestCase):
         self.assertEqual(entry["status"], "healthy")
         cmd = captured["command"]
         self.assertIn("--model", cmd)
-        self.assertEqual(cmd[cmd.index("--model") + 1], "gemini-3.8-flash-low")
+        # No catalog in the isolated home: the fallback, which is a native Gemini model too.
+        self.assertEqual(cmd[cmd.index("--model") + 1], health.AGY_PROBE_MODEL)
+        self.assertTrue(health.AGY_PROBE_MODEL.startswith("gemini-"))
         self.assertNotIn("opus", " ".join(cmd).lower())
         self.assertNotIn("sonnet", " ".join(cmd).lower())
 
@@ -714,7 +716,7 @@ class TestAgyProbeSandbox(unittest.TestCase):
         self.assertEqual(calls["provider"], "agy")
         self.assertTrue(calls["kwargs"]["readonly"])
         self.assertEqual(calls["run_cmd"][0], "wrapped")
-        self.assertIn("gemini-3.8-flash-low", calls["run_cmd"])
+        self.assertIn(health.AGY_PROBE_MODEL, calls["run_cmd"])
 
     def test_probe_without_sandbox_fails_closed_and_never_runs_host_agy(self):
         import makewand.health as health

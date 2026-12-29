@@ -37,7 +37,7 @@ systemctl is-active muse-guard
 
 echo "== 4/5 实测管控(不调用 muse,只用 bash /dev/tcp)"
 probe() { timeout 2 bash -c "exec 3<>/dev/tcp/127.0.0.1/$1" 2>/dev/null && echo 通 || echo 不通; }
-inslice() { systemd-run --user --scope --quiet --slice=muse --collect -- timeout 2 bash -c "exec 3<>/dev/tcp/127.0.0.1/$1" 2>/dev/null && echo 通 || echo 不通; }
+inslice() { systemd-run --user --scope --quiet --slice=muse --collect --expand-environment=no -- timeout 2 bash -c "exec 3<>/dev/tcp/127.0.0.1/$1" 2>/dev/null && echo 通 || echo 不通; }
 printf '  slice 外 7891: %s（期望 通）\n' "$(probe 7891)"
 printf '  slice 内 7891: %s（期望 不通）\n' "$(inslice 7891)"
 printf '  slice 内 7890: %s（期望 通）\n' "$(inslice 7890)"
