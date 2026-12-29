@@ -333,6 +333,24 @@ class RouteRestoreTests(unittest.TestCase):
         restore.assert_called_once_with("route")
         self.assertNotIn("codex", self.ledger.active_marks())
 
+    def test_a_recorded_failure_beside_the_mark_still_reaches_the_restore_check(self):
+        # From a real selection: the reminder named only the recorded login failure, the
+        # mark's text was gone from it, and with no official reading the reset was not checked.
+        from datetime import datetime, timedelta
+        from makewand import route_cli
+        from makewand.route_select import Policy, select
+        self.ledger.mark("codex", self.mark.until, self.mark.reason)
+        recent = (datetime.now() - timedelta(minutes=5)).isoformat()
+        status = {"codex": {"status": "needs_auth", "reason": "login expired", "updated_at": recent}}
+        result = select("implement", "mechanical", ledger=self.ledger, quota_reader=lambda: {}, policy=Policy(),
+                        status_reader=lambda: status)
+        self.assertIn("needs_auth", dict(result.reminders)["codex"])
+        with patch.object(route_cli, "OutcomeLedger", return_value=self.ledger), \
+                patch("makewand.model_quota.official_quota_reason", return_value=None), \
+                patch("makewand.codex_reset_credit.restore_quota", return_value=True) as restore:
+            self.assertTrue(route_cli._restore_codex_reset(Policy(), result, None))
+        restore.assert_called_once_with("route")
+
     def test_a_redeemed_reset_also_clears_marks_on_single_models(self):
         self.ledger.mark("codex:gpt-x", self.mark.until, "周额度")
         self.ledger.mark("muse:m", self.mark.until, "别家")

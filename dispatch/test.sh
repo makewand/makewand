@@ -82,6 +82,13 @@ export PATH="$W/stubs:$PATH"
 mkrepo() { rm -rf "$1"; mkdir -p "$1"; git -C "$1" init -q; printf 'def add(a,b):\n    return a+b\n' > "$1/calc.py"; git -C "$1" add .; git -C "$1" -c user.name=t -c user.email=t@t commit -qm init; }
 R="$W/repo"; mkrepo "$R"
 
+echo "== scope 的命令参数原样传递"
+# 桩只顶替了 ai-dispatch 的两处调用；muse-guard 的三处在这里按文本核对。
+for f in ai-dispatch muse-guard/muse muse-guard/apply.sh; do
+  loose=$(grep -n 'systemd-run --user --scope' "$T/$f" | grep -v -e '--expand-environment=no')
+  [[ -z "$loose" ]] && ok "$f 的每个 scope 都带 --expand-environment=no" || bad "$f 有 scope 没带 --expand-environment=no: $loose"
+done
+
 echo "== 参数边界"
 expect_rc 2 "-C 缺值"            "$AD" claude -C
 expect_rc 2 "-t 缺值"            "$AD" claude hello -t

@@ -152,12 +152,13 @@ class TestProbeNamesAModelAgyHas(_Isolated):
     """The probe was pinned to gemini-3.8-flash-low after agy's catalog had dropped it."""
 
     def test_the_probe_model_comes_from_the_local_catalog(self):
+        # The constant is not in this catalog: a function that only returned it would fail here.
         catalog = {"agy": {"claude-opus-5-5-high": ["high"], "gemini-pro-orchestrator": ["none"],
-                           "gemini-4-hydrogen-low": ["low"], "gemini-4-hydrogen-medium": ["medium"],
-                           "gemini-4-neon-high": ["high"]}}
+                           "gemini-4-hydrogen-medium": ["medium"], "gemini-4-neon-high": ["high"]}}
         with patch("makewand.route_select._load_discovered_efforts", return_value=catalog):
             model = health.agy_probe_model()
-            self.assertIn(model, ("gemini-4-hydrogen-low", "gemini-4-hydrogen-medium"))
+            self.assertEqual(model, "gemini-4-hydrogen-medium")
+            self.assertNotEqual(model, health.AGY_PROBE_MODEL)
             health.record_engine_failure("agy", "needs_auth", AUTH_REASON)
             _entry, calls = self.probe((1, "", AUTH, None))
         self.assertEqual(calls[0][calls[0].index("--model") + 1], model)

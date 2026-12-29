@@ -15,7 +15,7 @@ All notable changes to this project are documented here. The format is based on
 
 - 交给各家 CLI 的提示词和沙箱里的命令参数原样传递。给沙箱加内存上限用的是 `systemd-run --user --scope`；systemd 258 起默认会改写 scope 的命令参数：`${名字}` 换成调用方环境里的值（未定义则换成空），`$$` 换成 `$`。不超过 32 KiB 的提示词作为命令行参数交给 `agy`、`codex`、`claude`、`muse`、`grok`、`aider` 时会被改写，且提示词中出现的环境变量名可能被替换为宿主环境值发给外部模型。现在在支持 `--expand-environment`（systemd 254 起）时对 scope 与可用性探测统一加上 `--expand-environment=no`；仅当 `systemd-run --help` 成功返回含 `--scope` 且不含 `--expand-environment` 的帮助时才省略该选项，探测异常或非零退出时仍按带 `--expand-environment=no` 探测 scope 且不降级为无保护 scope。Muse 自带的 scope 复用同一选项并在无法确认安全时 fail-closed 拒绝启动。Go 侧 `internal/processjob` 的同类调用暂未修改。
 
-- `route` 不再推荐已用 `makewand disable` 停用的工具。原来只有高风险审查会跳过它，普通路由照样列出，到派发时才被拒绝。有登录失败或启动错误记录且未过期的工具，在普通路由里排到后面并注明原因，照样可以派。
+- `route` 不再推荐已用 `makewand disable` 停用的工具。原来只有高风险审查会跳过它，普通路由照样列出，到派发时才被拒绝。有登录失败或启动错误记录且未过期的工具，在普通路由里排到后面并注明原因，照样可以派；同时有额度标记的，两条原因都写出来。停用期间留下的“已停用”记录，在工具重新启用后不再算数。
 
 - Codex 周额度用完时，`route` 重新能自动兑现账号里的赠送重置。检查用的口径取错了：有已存的拒绝记录时（额度用完时通常都有）先返回那条记录，文字对不上，兑现就不会发生。
 

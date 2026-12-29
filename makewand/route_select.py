@@ -391,7 +391,9 @@ def select(
         elif review_policy is not None or not is_provider_enabled(provider):
             # Dispatch refuses a disabled tool, so no route offers one.
             unavailable[provider] = reason
-        else:
+        elif not (isinstance(info, dict) and info.get("status") == "disabled"):
+            # A "disabled" record has no expiry and the tool is enabled now: it was written
+            # before the tool was turned back on.
             unhealthy[provider] = reason
 
     skipped = []
@@ -433,9 +435,12 @@ def select(
         reason = provider_reason or quota_reason or _family_reason(row.provider, not_tool)
         note = None
         if not reason:
+            # A recorded failure and a mark are both named: a redeemable Codex reset is found
+            # by its mark's text.
+            provider_note = "；".join(text for text in (
+                unhealthy.get(row.provider), _mark_reason(marks.get(row.provider), moment)) if text)
             note = (free_api_note
-                    or unhealthy.get(row.provider)
-                    or _mark_reason(marks.get(row.provider), moment)
+                    or provider_note
                     or _stored_refusal(row.provider, _row_model(row), cached_status.get(row.provider, {}))
                     or _model_mark_reason(marks, row.provider, _row_model(row), moment))
         if not reason and task_type == "review" and row.provider == "agy" and "orchestrator" in (row.model or "").lower():
