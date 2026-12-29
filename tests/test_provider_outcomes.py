@@ -129,6 +129,10 @@ class ProviderOutcomeTests(unittest.TestCase):
         api.assert_not_called()
 
     def test_muse_slice_wraps_both_preflight_and_provider_process(self):
+        from makewand import sandbox
+        saved = dict(sandbox._limits_probe)
+        self.addCleanup(lambda: (sandbox._limits_probe.clear(), sandbox._limits_probe.update(saved)))
+        sandbox._limits_probe.update(systemd=True, oom_policy=True, expand_environment=True)
         with self.adapter("muse", (0, "fixture result", "", None)) as (execute, process, api), \
                 patch("makewand.providers.muse.detect_muse_guard", return_value=(True, "/fixture/muse")), \
                 patch("makewand.providers.muse.verify_muse_guard", return_value=(True, "")), \
@@ -143,6 +147,8 @@ class ProviderOutcomeTests(unittest.TestCase):
         self.assertEqual(probe.call_args.args[0], command)
         self.assertEqual(command[0], "/fixture/systemd-run")
         self.assertIn("--slice=muse", command)
+        self.assertIn("--expand-environment=no", command)
+        self.assertLess(command.index("--expand-environment=no"), command.index("--"))
         self.assertIn("MemoryMax=16G", command)
         api.assert_not_called()
 

@@ -9,6 +9,8 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+- 交给各家 CLI 的提示词和沙箱里的命令参数原样传递。给沙箱加内存上限用的是 `systemd-run --user --scope`；systemd 258 起默认会改写 scope 的命令参数：`${名字}` 换成调用方环境里的值（未定义则换成空），`$$` 换成 `$`。不超过 32 KiB 的提示词作为命令行参数交给 `agy`、`codex`、`claude`、`muse`、`grok`、`aider` 时会被改写，且提示词中出现的环境变量名可能被替换为宿主环境值发给外部模型。现在在支持 `--expand-environment`（systemd 254 起）时对 scope 与可用性探测统一加上 `--expand-environment=no`；仅当 `systemd-run --help` 成功返回含 `--scope` 且不含 `--expand-environment` 的帮助时才省略该选项，探测异常或非零退出时仍按带 `--expand-environment=no` 探测 scope 且不降级为无保护 scope。Muse 自带的 scope 复用同一选项并在无法确认安全时 fail-closed 拒绝启动。Go 侧 `internal/processjob` 的同类调用暂未修改。
+
 - `budget request` 查一个还没有放行过调用的请求时，报错写明原因和做法：这个账本里还没有它的调用；上限在第一次派发时按 `--max-model-calls` 建立（带 `--request-id` 时默认 3），之后才能查看或调整；派发时用了 `--call-budget-file` 的要带同一个；再核对 ID 拼写。报错里会显示查的是哪个账本。原来只有一句“request ID is not present in the shared ledger”，10-21 到 11-29 各会话约 36 次在派发前去查或调预算，碰到后反复重试。预算的行为没有改。
 
 - 同一项目、同一请求里的只读调用（审查）可以并行。原来每个项目、每个请求同时都只放行一个调用，两个审查方审同一改动时只能一个接一个跑：11-28 23:07 另一个项目的一次审查因此多等了 17.6 分钟。现在只读调用之间不再互相等待；可能改文件的调用仍然独占它的项目和请求，它运行时只读调用照样等待，它也要等正在运行的只读调用结束。排队时，只读调用排在比它先到、可能改文件的同项目或同请求调用后面，不会因为只读调用接连到来而一直插队。没有只读标记的调用（旧版本写下的排队票、读不到账本时缓存的记录、账本里缺这个字段的调用）一律按可能改文件处理。总并发和各工具的并发上限不变。
