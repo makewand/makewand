@@ -448,7 +448,10 @@ class OutcomeLedger:
             os.close(fd)
         return dict(row)
 
-    def _read_rows(self, *, strict=False, locked=False, descriptor=None) -> List[Dict[str, Any]]:
+    def _read_rows(self, *, strict=False, locked=False, descriptor=None,
+                   only_request=None) -> List[Dict[str, Any]]:
+        # strict with only_request: a line that cannot be read stops the caller only when it
+        # may record that request; a torn line of another request must not stop every route.
         try:
             if descriptor is None:
                 stream = open(self.outcomes_path, "r", encoding="utf-8", errors="strict" if strict else "replace")
@@ -477,21 +480,24 @@ class OutcomeLedger:
                         raise
                     pass
             try:
-                for line in stream:
+                for number, line in enumerate(stream, 1):
                     text = line.strip()
                     if not text:
                         continue
                     try:
                         parsed = json.loads(text)
                     except ValueError:
-                        if strict:
-                            raise ValueError("cannot verify request cooldowns from corrupt outcome history") from None
+                        if strict and (only_request is None or only_request in text):
+                            raise ValueError("cannot verify request cooldowns from corrupt outcome history "
+                                             f"({self.outcomes_path} line {number})") from None
                         continue
                     row = _validate_row(parsed)
                     if row is not None:
                         rows.append(row)
-                    elif strict:
-                        raise ValueError("cannot verify request cooldowns from invalid outcome metadata")
+                    elif strict and (only_request is None or (
+                            isinstance(parsed, dict) and parsed.get("request_id") == only_request)):
+                        raise ValueError("cannot verify request cooldowns from invalid outcome metadata "
+                                         f"({self.outcomes_path} line {number})")
             finally:
                 if not locked:
                     try:
@@ -522,7 +528,8 @@ class OutcomeLedger:
         # The append lock orders operational observations even when the wall
         # clock steps backward. Future-dated failures still require approval;
         # accepted work appended afterward may supersede them with a lower ts.
-        rows = (row for row in self._read_rows(strict=True) if row.get("request_id") == request_id)
+        rows = (row for row in self._read_rows(strict=True, only_request=request_id)
+                if row.get("request_id") == request_id)
         for row in rows:
             provider = row["provider"]
             if row["passed"]:

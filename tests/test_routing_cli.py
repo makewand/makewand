@@ -61,6 +61,22 @@ class RoutingCliTests(unittest.TestCase):
             self.assertIn("--caller codex", candidate["command"])
             self.assertIn("--max-model-calls 5", candidate["command"])
 
+    def test_route_without_a_stated_limit_prints_the_one_the_request_has(self):
+        # After `budget request --set-limit 6`, route still printed --max-model-calls 3;
+        # running the printed command stated 3 and lowered the request's limit again.
+        ledger = self.base / "calls.json"
+        ledger.write_text(json.dumps({"scopes": {"tasks": {"raised-42": {"maximum": 6, "used": 3}}}}),
+                          encoding="utf-8")
+        common = ("review", "normal", "--simple", "--call-budget-file", str(ledger))
+        raised = self.route_json(*common, "--request-id", "raised-42", quota={})
+        self.assertEqual((raised["budget"], raised["request_budget"]), (6, 6))
+        self.assertTrue(raised["candidates"])
+        for candidate in raised["candidates"]:
+            self.assertIn("--max-model-calls 6", candidate["command"])
+        self.assertEqual(self.route_json(*common, "--request-id", "new-42", quota={})["budget"], 3)
+        stated = self.route_json(*common, "--request-id", "raised-42", "--max-model-calls", "2", quota={})
+        self.assertEqual(stated["budget"], 2)
+
     def test_untrusted_repo_survives_candidates_and_escalation(self):
         import shlex
         result = self.run_cli("route", "review", "normal", "--tier", "1", "--simple",

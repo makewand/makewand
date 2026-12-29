@@ -431,13 +431,20 @@ def _abandon_capacity_reservation(attempt, ledger_path, maximum):
     threading.Thread(target=retry, name="makewand-capacity-settlement", daemon=True).start()
 
 
+# Once the provider process exists, a ledger transaction that gives up kills the model or
+# discards an answer already paid for (the call ends UNKNOWN). Registering the process,
+# recording that it stopped and settling wait this long for the lock, not the five seconds
+# of every other transaction without a deadline.
+_RUNNING_LOCK_WAIT = 60
+
+
 def complete(attempt, success, seconds, *, result_status=None, outcome_known=True,
              tokens=None, monetary_cost=None, budget_file=None, max_model_calls=None,
              evidence_failed=False):
     """Settle the attempt. Returns whether its account lease is released (None without one)."""
     if attempt is None:
         return None
-    with _ledger(budget_file, max_model_calls) as (path, data):
+    with _ledger(budget_file, max_model_calls, time.monotonic() + _RUNNING_LOCK_WAIT) as (path, data):
         if data is None:
             raise BudgetError("model task reservation ledger disappeared")
         for entry in data["attempts"]:
@@ -582,7 +589,8 @@ def note_resolved_model(attempt, model, *, budget_file=None, max_model_calls=Non
 
 
 def release_unstarted(attempt, *, budget_file=None, max_model_calls=None):
-    _transition(attempt, True, budget_file, max_model_calls)
+    # Also the first transaction of settlement, after the provider has run.
+    _transition(attempt, True, budget_file, max_model_calls, lock_wait=_RUNNING_LOCK_WAIT)
 
 
 def reject_unlaunched(attempt, *, budget_file=None, max_model_calls=None):
@@ -590,10 +598,10 @@ def reject_unlaunched(attempt, *, budget_file=None, max_model_calls=None):
     _transition(attempt, True, budget_file, max_model_calls, account_refusal=True)
 
 
-def _transition(attempt, release, budget_file, maximum, account_refusal=False):
+def _transition(attempt, release, budget_file, maximum, account_refusal=False, lock_wait=None):
     if attempt is None:
         return
-    with _ledger(budget_file, maximum) as (path, data):
+    with _ledger(budget_file, maximum, lock_wait and time.monotonic() + lock_wait) as (path, data):
         for entry in data["attempts"]:
             if entry["id"] != attempt:
                 continue
@@ -621,7 +629,9 @@ def lease_update(attempt, action="heartbeat", pid=None, *, budget_file=None, max
     if attempt is None:
         return
     updated_lease = None
-    with _ledger(budget_file, max_model_calls) as (path, data):
+    running = action in ("worker", "job_worker", "stopped")
+    with _ledger(budget_file, max_model_calls,
+                 time.monotonic() + _RUNNING_LOCK_WAIT if running else None) as (path, data):
         lease = data.get("leases", {}).get(attempt)
         if lease is None:
             return

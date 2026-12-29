@@ -39,6 +39,15 @@ def _number(value):
         return None
 
 
+def request_maximum(request_id, path=None):
+    """The cap this request already has in its selected ledger, read without locks; None without one."""
+    scopes = (_load(path or layered_budget.default_path()) or {}).get("scopes")
+    tasks = scopes.get("tasks") if isinstance(scopes, dict) else None
+    counter = tasks.get(request_id) if isinstance(tasks, dict) else None
+    maximum = counter.get("maximum") if isinstance(counter, dict) else None
+    return maximum if type(maximum) is int and maximum > 0 else None
+
+
 def uncertain_attempts(request_id, path=None):
     """Recent settled UNKNOWN/TIMEOUT receipts in the request's selected ledger."""
     data = _load(path or layered_budget.default_path()) or {}

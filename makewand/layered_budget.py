@@ -194,8 +194,11 @@ def scopes(data, task, maximum):
             if group == "tasks":
                 # A later, smaller limit lowers maximum; these keep what the task was given.
                 counter.update(initial_maximum=limit, maximum_source=source)
-        # Tightening only changes this scope, never the machine or another task.
-        counter["maximum"] = min(counter["maximum"], limit)
+        # Tightening only changes this scope, never the machine or another task. The 3 the
+        # command line fills in for a request ID is nobody's choice: it starts a new request,
+        # and does not take back a limit raised with `budget request --set-limit`.
+        if group != "tasks" or source == "stated":
+            counter["maximum"] = min(counter["maximum"], limit)
         counter["last_used"] = s["clock"]
     return [[group, key] for group, key in keys]
 

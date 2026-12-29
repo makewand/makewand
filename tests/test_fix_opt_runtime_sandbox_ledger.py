@@ -105,6 +105,24 @@ class TestRuntimeSandboxLedgerOpts(unittest.TestCase):
         self.assertIsNone(_bwrap_startup_error(bwrap_cmd, 1, False, b"partial output", stderr_msg.encode("utf-8")))
         self.assertIsNone(_bwrap_startup_error(bwrap_cmd, 1, True, b"", stderr_msg.encode("utf-8")))
 
+    def test_bwrap_startup_failure_is_recognized_for_the_command_makewand_builds(self):
+        # The recognizer wanted a "--" after bwrap; wrap_bwrap puts none, so no real
+        # sandbox start failure was classified and each one ended UNKNOWN.
+        from makewand import sandbox
+        from makewand.providers.base import _bwrap_startup_error, _is_bwrap_command
+        stderr_msg = b"bwrap: Can't bind mount /tmp/x.json on /tmp/x.json: No such file or directory\n"
+        with tempfile.TemporaryDirectory() as workspace:
+            built = sandbox.wrap_bwrap(["agy", "-p", "hi"], workspace=workspace, readonly=True)
+        self.assertEqual(os.path.basename(built[0]), "bwrap")
+        limited = ["/usr/bin/systemd-run", "--user", "--scope", "-p", "MemoryMax=8G", "--", *built]
+        for cmd in (built, limited):
+            self.assertTrue(_is_bwrap_command(cmd))
+            error = _bwrap_startup_error(cmd, 1, False, b"", stderr_msg)
+            self.assertTrue(getattr(error, "sandbox_startup", False))
+        # The provider's own failure inside a sandbox that did start stays what it was.
+        self.assertIsNone(_bwrap_startup_error(built, 1, False, b"", b"agy: not logged in\n"))
+        self.assertIsNone(_bwrap_startup_error(built, 2, False, b"", stderr_msg))
+
     def test_ledger_compaction_archives_reaped_zombies_after_retention_without_refund(self):
         now = time.time()
         data = {

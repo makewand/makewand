@@ -75,10 +75,23 @@ class OutcomeLedgerTests(unittest.TestCase):
     def test_request_history_corruption_does_not_erase_unknown(self):
         self.ledger.record("codex", 3, "review", False, request_id="one", failure_kind="unknown")
         with self.ledger.outcomes_path.open("a") as stream:
-            stream.write('{"broken":\n')
+            stream.write('{"ts": 1, "provider": "agy", "request_id": "one", "pas\n')
         self.assertEqual(len(list(self.ledger.records())), 1)  # legacy statistics remain tolerant
-        with self.assertRaisesRegex(ValueError, "corrupt"):
+        with self.assertRaisesRegex(ValueError, r"corrupt outcome history \(.*outcomes\.jsonl line 2\)"):
             self.ledger.request_cooldowns("one")
+
+    def test_unreadable_line_of_another_request_does_not_stop_this_one(self):
+        # One torn append (a full disk, a killed writer) used to make every route
+        # that carries a request ID exit 2 until the file was repaired by hand.
+        self.ledger.record("codex", 3, "review", False, request_id="one", failure_kind="unknown")
+        with self.ledger.outcomes_path.open("a") as stream:
+            stream.write('{"ts": 1, "provider": "agy", "tier": 3, "task_ty\n')
+            stream.write('{"ts": 1, "provider": "agy", "request_id": "two"}\n')
+            stream.write('[1, 2]\n')
+        self.assertIn("codex", self.ledger.request_cooldowns("one"))
+        self.assertEqual(self.ledger.request_cooldowns("fresh"), {})
+        with self.assertRaisesRegex(ValueError, r"invalid outcome metadata \(.*outcomes\.jsonl line 3\)"):
+            self.ledger.request_cooldowns("two")
 
     def test_invalid_utf8_cannot_remove_request_retry_restrictions(self):
         for kind in ("unknown", "timeout"):

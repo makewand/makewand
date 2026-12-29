@@ -124,6 +124,42 @@ class LedgerLockWaitTests(unittest.TestCase):
                 self.reserve(deadline_monotonic=clock.now + 5)
 
 
+    def test_settlement_outlasts_a_lock_held_longer_than_five_seconds(self):
+        # A ledger lock held for seven seconds while the provider finished turned a
+        # completed call into UNKNOWN and its answer was not printed.
+        attempt = self.reserve()
+        call_budget.start(attempt, budget_file=str(self.ledger), max_model_calls=4)
+        clock = FakeClock()
+        clock.target = clock.now + 20
+        outcome = {}
+
+        def settle():
+            try:
+                call_budget.release_unstarted(attempt, budget_file=str(self.ledger), max_model_calls=4)
+                outcome["released"] = call_budget.complete(
+                    attempt, True, 1.0, result_status="PASSED", budget_file=str(self.ledger), max_model_calls=4)
+            except call_budget.BudgetError as error:
+                outcome["error"] = error
+                clock.passed.set()
+
+        with patch.object(call_budget, "time", clock.module()):
+            with self.held_ledger_lock():
+                worker = threading.Thread(target=settle)
+                worker.start()
+                self.assertTrue(clock.passed.wait(30))
+            worker.join(30)
+        self.assertFalse(worker.is_alive())
+        self.assertNotIn("error", outcome)
+        self.assertIn("released", outcome)
+
+    def test_other_transactions_without_a_deadline_still_give_up_after_five_seconds(self):
+        attempt = self.reserve()
+        clock = FakeClock()
+        with patch.object(call_budget, "time", clock.module()), self.held_ledger_lock():
+            with self.assertRaises(call_budget.BudgetDeadlineError):
+                call_budget.start(attempt, budget_file=str(self.ledger), max_model_calls=4)
+        self.assertLessEqual(clock.now - 1000.0, 6)
+
     def test_an_expired_deadline_starts_no_io(self):
         with self.assertRaises(call_budget.BudgetDeadlineError):
             self.reserve(deadline_monotonic=time.monotonic() - 1)
