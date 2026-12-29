@@ -625,13 +625,19 @@ def _transition(attempt, release, budget_file, maximum, account_refusal=False, l
         raise BudgetError("model task reservation disappeared")
 
 
-def lease_update(attempt, action="heartbeat", pid=None, *, budget_file=None, max_model_calls=None):
+def lease_update(attempt, action="heartbeat", pid=None, *, budget_file=None, max_model_calls=None, deadline=None):
     if attempt is None:
         return
     updated_lease = None
-    running = action in ("worker", "job_worker", "stopped")
-    with _ledger(budget_file, max_model_calls,
-                 time.monotonic() + _RUNNING_LOCK_WAIT if running else None) as (path, data):
+    lock_deadline = None
+    if action in ("worker", "job_worker", "stopped"):
+        now = time.monotonic()
+        lock_deadline = now + _RUNNING_LOCK_WAIT
+        if action != "stopped" and deadline is not None:
+            # The process is running and its deadline is not checked while this waits: the
+            # longer wait ends at that deadline, and is never shorter than the usual five seconds.
+            lock_deadline = min(lock_deadline, max(deadline, now + 5))
+    with _ledger(budget_file, max_model_calls, lock_deadline) as (path, data):
         lease = data.get("leases", {}).get(attempt)
         if lease is None:
             return

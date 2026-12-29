@@ -182,8 +182,12 @@ def scopes(data, task, maximum):
     task = task or os.environ.get("MAKEWAND_TASK_ID") or "legacy-task"
     project = project_ref()
     keys = [("tasks", task), ("projects", project + ":" + day), ("machine", day)]
-    stated = maximum if maximum is not None else os.environ.get("MAKEWAND_MAX_MODEL_CALLS")
-    source = "stated" if stated is not None and not os.environ.get("MAKEWAND_MAX_MODEL_CALLS_DEFAULTED") else "default"
+    filled_in = os.environ.get("MAKEWAND_MAX_MODEL_CALLS")
+    stated = maximum if maximum is not None else filled_in
+    # The marker describes the value the command line put in the environment: a caller that
+    # passes another maximum chose it.
+    defaulted = bool(os.environ.get("MAKEWAND_MAX_MODEL_CALLS_DEFAULTED")) and str(stated) == str(filled_in)
+    source = "stated" if stated is not None and not defaulted else "default"
     limits = [positive(stated if stated is not None else DEFAULT_PROJECT),
               positive(os.environ.get("MAKEWAND_PROJECT_DAILY_CALLS", DEFAULT_PROJECT)),
               positive(os.environ.get("MAKEWAND_MACHINE_DAILY_CALLS", DEFAULT_MACHINE))]

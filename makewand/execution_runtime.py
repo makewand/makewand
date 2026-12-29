@@ -453,13 +453,13 @@ def _lease_heartbeat(attempt, request):
             worker.join(timeout=.1)
 
 
-def provider_process_lease(action, pid=None):
+def provider_process_lease(action, pid=None, deadline=None):
     from makewand import shared_capacity
     shared_capacity.tool_update(action, pid)
     context = current_context()
     for retry in range(3):
         try:
-            call_budget.lease_update(context.get("_attempt"), action, pid,
+            call_budget.lease_update(context.get("_attempt"), action, pid, deadline=deadline,
                                     budget_file=context.get("_budget_file"), max_model_calls=context.get("_max_model_calls"))
             return
         except (OSError, RuntimeError):

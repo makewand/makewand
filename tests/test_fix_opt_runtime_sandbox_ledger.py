@@ -111,7 +111,9 @@ class TestRuntimeSandboxLedgerOpts(unittest.TestCase):
         from makewand import sandbox
         from makewand.providers.base import _bwrap_startup_error, _is_bwrap_command
         stderr_msg = b"bwrap: Can't bind mount /tmp/x.json on /tmp/x.json: No such file or directory\n"
-        with tempfile.TemporaryDirectory() as workspace:
+        # Only the arguments are looked at: no bubblewrap has to be installed.
+        with tempfile.TemporaryDirectory() as workspace, \
+                patch("makewand.sandbox.resolve_trusted_bwrap", return_value="/usr/bin/bwrap"):
             built = sandbox.wrap_bwrap(["agy", "-p", "hi"], workspace=workspace, readonly=True)
         self.assertEqual(os.path.basename(built[0]), "bwrap")
         limited = ["/usr/bin/systemd-run", "--user", "--scope", "-p", "MemoryMax=8G", "--", *built]

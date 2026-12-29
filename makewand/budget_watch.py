@@ -40,11 +40,19 @@ def _number(value):
 
 
 def request_maximum(request_id, path=None):
-    """The cap this request already has in its selected ledger, read without locks; None without one."""
-    scopes = (_load(path or layered_budget.default_path()) or {}).get("scopes")
-    tasks = scopes.get("tasks") if isinstance(scopes, dict) else None
-    counter = tasks.get(request_id) if isinstance(tasks, dict) else None
-    maximum = counter.get("maximum") if isinstance(counter, dict) else None
+    """The cap this request already has in its selected ledger, read without locks; None without one.
+
+    The copy read goes through the ledger's own retention rule, as `budget request` does:
+    a counter the next transaction would drop is not a cap the request has.
+    """
+    data = _load(path or layered_budget.default_path())
+    try:
+        from makewand import call_budget, ledger_compaction
+        call_budget._validate(data)
+        ledger_compaction.compact(data)
+        maximum = data["scopes"]["tasks"][request_id]["maximum"]
+    except (OSError, RuntimeError, ValueError, KeyError, TypeError, AttributeError):
+        return None
     return maximum if type(maximum) is int and maximum > 0 else None
 
 

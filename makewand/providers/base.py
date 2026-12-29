@@ -582,7 +582,7 @@ def run_subprocess(
             **popen_kwargs
         )
         launched_at = time.monotonic()
-        provider_process_lease("worker", proc.pid)
+        provider_process_lease("worker", proc.pid, deadline)
         if scope:
             scope.register_proc(proc)
         selector = selectors.DefaultSelector()
