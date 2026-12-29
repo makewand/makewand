@@ -744,12 +744,18 @@ def cmd_sandbox(args):
             except Exception:
                 cmd = ["bash", "-c", cmd_str]
     ws = args.cwd or os.getcwd()
-    print(c(f"🛡️ Makewand 沙箱执行: {' '.join(cmd)} (工作区: {ws}, 网络: {'允许' if args.allow_net else '阻断'})", COLOR_CYAN + COLOR_BOLD))
+    # --repo-trust untrusted means here what it means for a dispatch: a read-only workspace,
+    # no network in the sandbox, and nothing run on the host when bubblewrap is missing.
+    untrusted = getattr(args, "repo_trust", "trusted") == "untrusted"
+    allow_net = args.allow_net and not untrusted
+    print(c(f"🛡️ Makewand 沙箱执行: {' '.join(cmd)} (工作区: {ws}{'（只读）' if untrusted else ''}, 网络: {'允许' if allow_net else '阻断'})", COLOR_CYAN + COLOR_BOLD))
     ret, out, err, ex = run_in_sandbox(
         cmd,
         workspace=ws,
         timeout=args.timeout,
-        allow_network=args.allow_net,
+        allow_network=allow_net,
+        readonly=untrusted,
+        repo_trust="untrusted" if untrusted else "trusted",
         stream=True
     )
     if ret != 0:

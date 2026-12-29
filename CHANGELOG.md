@@ -23,6 +23,16 @@ All notable changes to this project are documented here. The format is based on
 
 - 交给各家 CLI 的提示词和沙箱里的命令参数原样传递。给沙箱加内存上限用的是 `systemd-run --user --scope`；systemd 258 起默认会改写 scope 的命令参数：`${名字}` 换成调用方环境里的值（未定义则换成空），`$$` 换成 `$`。不超过 32 KiB 的提示词作为命令行参数交给 `agy`、`codex`、`claude`、`muse`、`grok`、`aider` 时会被改写，且提示词中出现的环境变量名可能被替换为宿主环境值发给外部模型。现在在支持 `--expand-environment`（systemd 254 起）时对 scope 与可用性探测统一加上 `--expand-environment=no`；仅当 `systemd-run --help` 成功返回含 `--scope` 且不含 `--expand-environment` 的帮助时才省略该选项，探测异常或非零退出时仍按带 `--expand-environment=no` 探测 scope 且不降级为无保护 scope。Muse 自带的 scope 复用同一选项并在无法确认安全时 fail-closed 拒绝启动。Go 侧 `internal/processjob` 的同类调用暂未修改。
 
+- `route` 不再推荐已用 `makewand disable` 停用的工具。原来只有高风险审查会跳过它，普通路由照样列出，到派发时才被拒绝。有登录失败或启动错误记录且未过期的工具，在普通路由里排到后面并注明原因，照样可以派；同时有额度标记的，两条原因都写出来。停用期间留下的“已停用”记录，在工具重新启用后不再算数。
+
+- Codex 周额度用完时，`route` 重新能自动兑现账号里的赠送重置。检查用的口径取错了：有已存的拒绝记录时（额度用完时通常都有）先返回那条记录，文字对不上，兑现就不会发生。
+
+- `makewand probe` 对 AGY 的真实探活改用本机目录里现有的原生 Gemini 型号。原来写死的 `gemini-3.8-flash-low` 已经不在 AGY 的目录里，用它探活说明不了登录和地区封禁是否已恢复。目录读不到时用 `gemini-4-hydrogen-low`。
+
+- `makewand sandbox --repo-trust untrusted` 落实不可信模式：工作区只读、沙箱内断网、没有 bubblewrap 时拒绝执行。原来这个参数被收下，却没有传给执行层，命令照样可写、可联网。
+
+- `dispatch/` 下的 `ai-dispatch` 和 Muse 包装给 `systemd-run` 加上 `--expand-environment=no`，与主程序一致（见上一条）。
+
 - 以下十条是 11-30 到 12-15 合并时没有记入的改动，按提交补记。`route --simple` 从本机型号目录选型号，并保留审查的排除项。
 
 - Gemini 4 各型号按家族分档；AGY 里第三方模型的 429 只影响那个模型，不连带原生 Gemini；Codex 的错误写入遥测；`status` 和账本压缩的几处修复。

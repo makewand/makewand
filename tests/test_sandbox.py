@@ -33,6 +33,22 @@ class TestSandbox(unittest.TestCase):
             self.assertEqual(ret, 0)
             self.assertTrue(os.path.exists(test_file))
 
+    def test_sandbox_command_applies_untrusted_repository_mode(self):
+        # `makewand sandbox --repo-trust untrusted` ran with a writable workspace and the
+        # host network: the command passed neither the trust level nor read-only.
+        import argparse
+        from unittest.mock import patch
+        from makewand import cli
+        for trust, allow_net, expected in (("untrusted", True, (False, True, "untrusted")),
+                                           ("trusted", True, (True, False, "trusted")),
+                                           ("trusted", False, (False, False, "trusted"))):
+            args = argparse.Namespace(cmd=["true"], cwd="/tmp", timeout=5, allow_net=allow_net, repo_trust=trust)
+            with patch("makewand.sandbox.run_in_sandbox", return_value=(0, "", "", None)) as run, \
+                    patch("builtins.print"):
+                cli.cmd_sandbox(args)
+            kwargs = run.call_args.kwargs
+            self.assertEqual((kwargs["allow_network"], kwargs["readonly"], kwargs["repo_trust"]), expected, trust)
+
     def test_general_sandbox_isolates_home_credentials(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             # 1. Verify wrap_bwrap for general code (is_provider=False) uses tmpfs for user_home

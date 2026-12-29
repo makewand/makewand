@@ -350,6 +350,62 @@ class SelectTests(unittest.TestCase):
         self.assertEqual(sorted(names[2:]), ["claude", "codex"])
         self.assertFalse(self.ledger.outcomes_path.exists())
 
+    def test_a_disabled_tool_is_skipped_on_every_route(self):
+        # `makewand disable codex` was honoured by high-risk review routes only: an ordinary
+        # route still printed a codex command, which the dispatch then refused.
+        with patch("makewand.config.is_provider_enabled", side_effect=lambda name: name != "codex"):
+            result = self._select()
+        self.assertNotIn("codex", [item.provider for item in result.candidates])
+        self.assertIn("已被用户禁用", dict(result.skipped)["codex"])
+        self.assertIn("codex", [item.provider for item in self._select().candidates])
+
+    def test_a_recorded_login_failure_reminds_and_lists_last_on_an_ordinary_route(self):
+        from datetime import timedelta
+        recent = (datetime.now() - timedelta(minutes=5)).isoformat()
+        status = {"codex": {"status": "needs_auth", "reason": "login expired", "updated_at": recent},
+                  "agy": {"status": "error", "reason": "region", "updated_at": recent}}
+        healthy = [item.provider for item in self._select(status_reader=lambda: {}).candidates]
+        result = self._select(status_reader=lambda: status)
+        names = [item.provider for item in result.candidates]
+        self.assertEqual(result.skipped, [])
+        self.assertEqual(sorted(names), sorted(healthy))
+        self.assertEqual(sorted(names[-2:]), ["agy", "codex"])
+        reminders = dict(result.reminders)
+        self.assertIn("needs_auth", reminders["codex"])
+        self.assertIn("error", reminders["agy"])
+        # Past its TTL the record says nothing.
+        old = (datetime.now() - timedelta(hours=7)).isoformat()
+        expired = {"codex": {"status": "needs_auth", "reason": "login expired", "updated_at": old}}
+        self.assertEqual(self._select(status_reader=lambda: expired).reminders, [])
+
+    def test_a_recorded_failure_does_not_replace_the_mark_text(self):
+        # The route finds a redeemable Codex reset by the mark's text in the reminder.
+        from datetime import timedelta
+        recent = (datetime.now() - timedelta(minutes=5)).isoformat()
+        status = {"codex": {"status": "needs_auth", "reason": "login expired", "updated_at": recent}}
+        self.ledger.mark("codex", self.now + 3600, "周额度用完")
+        marked = dict(self._select().reminders)["codex"]
+        both = dict(self._select(status_reader=lambda: status).reminders)["codex"]
+        self.assertIn("周额度用完", marked)
+        self.assertIn(marked, both)
+        self.assertIn("needs_auth", both)
+
+    def test_a_disabled_record_says_nothing_once_the_tool_is_enabled_again(self):
+        # disable, probe, enable: the probe's "disabled" record has no expiry and kept an
+        # enabled tool listed last with a note to enable it.
+        status = {"codex": {"status": "disabled", "reason": "用户已在配置中手动禁用此引擎",
+                            "updated_at": datetime.now().isoformat(), "mode": "disabled"}}
+        healthy = self._select(status_reader=lambda: {})
+        result = self._select(status_reader=lambda: status)
+        self.assertEqual(result.reminders, [])
+        self.assertEqual(result.skipped, [])
+        self.assertEqual([item.provider for item in result.candidates], [item.provider for item in healthy.candidates])
+        # A high-risk review judges as before.
+        from makewand.review_policy import ReviewPolicy
+        review = self._select(task_type="review", difficulty="hard", risk="high", not_tool="claude", full=True,
+                              status_reader=lambda: status, review_policy=ReviewPolicy.from_options("claude", (), False))
+        self.assertIn("disabled", dict(review.skipped)["codex"])
+
     def test_a_mark_on_one_model_matches_only_that_model(self):
         from makewand.route_select import _model_mark_reason as reason
         self.ledger.mark("agy:gemini-4-argon-high", self.now + 3600, "Gemini 用完")

@@ -77,7 +77,7 @@ class _Isolated(unittest.TestCase):
              patch("makewand.health.run_subprocess", side_effect=fake_run):
             cache = health.get_or_update_status(force_probe=True)
         from makewand.model_quota import projected_status
-        return projected_status("agy", cache["agy"], health.AGY_PROBE_MODEL), [c for c in calls if _is_real_agy_call(c)]
+        return projected_status("agy", cache["agy"], health.agy_probe_model()), [c for c in calls if _is_real_agy_call(c)]
 
     @staticmethod
     def usable(cache_entry):
@@ -146,6 +146,29 @@ class TestProbeRecordedFailuresStayProtected(_Isolated):
         entry, calls = self.probe((0, "ok\n", "", None))
         self.assertEqual(calls, [])
         self.assertIs(entry["verified"], False)
+
+
+class TestProbeNamesAModelAgyHas(_Isolated):
+    """The probe was pinned to gemini-3.8-flash-low after agy's catalog had dropped it."""
+
+    def test_the_probe_model_comes_from_the_local_catalog(self):
+        # The constant is not in this catalog: a function that only returned it would fail here.
+        catalog = {"agy": {"claude-opus-5-5-high": ["high"], "gemini-pro-orchestrator": ["none"],
+                           "gemini-4-hydrogen-medium": ["medium"], "gemini-4-neon-high": ["high"]}}
+        with patch("makewand.route_select._load_discovered_efforts", return_value=catalog):
+            model = health.agy_probe_model()
+            self.assertEqual(model, "gemini-4-hydrogen-medium")
+            self.assertNotEqual(model, health.AGY_PROBE_MODEL)
+            health.record_engine_failure("agy", "needs_auth", AUTH_REASON)
+            _entry, calls = self.probe((1, "", AUTH, None))
+        self.assertEqual(calls[0][calls[0].index("--model") + 1], model)
+
+    def test_without_a_native_gemini_in_the_catalog_the_constant_is_used(self):
+        for catalog in (None, {}, {"agy": {}}, {"agy": {"claude-opus-5-5-high": ["high"]}}):
+            with patch("makewand.route_select._load_discovered_efforts", return_value=catalog):
+                self.assertEqual(health.agy_probe_model(), health.AGY_PROBE_MODEL, catalog)
+        with patch("makewand.route_select._load_discovered_efforts", side_effect=RuntimeError("unreadable")):
+            self.assertEqual(health.agy_probe_model(), health.AGY_PROBE_MODEL)
 
 
 class TestInconclusiveProbeShowsWhatItSaw(_Isolated):

@@ -245,7 +245,7 @@ def _restore_codex_reset(policy, result, not_tool) -> bool:
     Only for a route that would otherwise have offered Codex; True means select again.
     """
     from makewand.codex_reset_credit import restore_quota
-    from makewand.model_quota import quota_reason
+    from makewand.model_quota import official_quota_reason
     # A mark is a reminder now; the official gate is still a skip. Either may hide a redeemable reset.
     reason = dict(result.skipped).get("codex") or dict(getattr(result, "reminders", ())).get("codex")
     now = time.time()
@@ -255,7 +255,9 @@ def _restore_codex_reset(policy, result, not_tool) -> bool:
     try:
         ledger = OutcomeLedger()
         mark = ledger.active_marks().get("codex")
-        gate = quota_reason("codex", policy=policy)
+        # The skip is the official gate's text. quota_reason() answers with a stored refusal
+        # first, which never matched it: a week used to 100% was no longer restored here.
+        gate = official_quota_reason("codex", policy=policy)
         mark_text = _mark_reason(mark, now)
         if not ((mark_text and mark_text in reason) or (gate and gate in reason)) or not restore_quota("route"):
             return False
