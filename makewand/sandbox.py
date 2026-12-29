@@ -3795,7 +3795,9 @@ DEFAULT_SANDBOX_NOFILE = 4096
 TRUSTED_SYSTEM_BIN_DIRS = ("/usr/bin", "/bin", "/usr/local/bin", "/run/current-system/sw/bin")
 _MEM_RE = re.compile(r"^(\d+[KMGT]?|infinity)$")
 _TASKS_RE = re.compile(r"^(\d+|infinity)$")
-_limits_probe: Dict[str, Any] = {"systemd": None, "oom_policy": None, "warned": False}
+_EXPAND_ENV_OPT_RE = re.compile(rb"(?:^|\s)--expand-environment(?:=|\s|$)")
+_SCOPE_OPT_RE = re.compile(rb"(?:^|\s)--scope(?:\s|$)")
+_limits_probe: Dict[str, Any] = {"systemd": None, "oom_policy": None, "expand_environment": None, "warned": False}
 # A sandbox's transient scope is named, so its journal can be read after it ended (--collect
 # unloads the unit at once): makewand-sandbox- and 16 hexadecimal digits.
 SANDBOX_SCOPE_PREFIX = "makewand-sandbox-"
@@ -3837,18 +3839,48 @@ def _env_limit(env: str, default: str, pattern) -> str:
     return val
 
 
+def _scope_takes_expand_environment(systemd_run: str) -> Optional[bool]:
+    """Whether systemd-run knows --expand-environment (systemd 254 and later):
+    True when --help exits 0 with both --scope and --expand-environment, False when
+    --help exits 0 with --scope and omits --expand-environment, or None when --help
+    fails or returns unexpected output. An unknown probe is never cached as False:
+    from systemd 258 on, a scope rewrites ${NAME} and $$ in command arguments unless
+    --expand-environment=no is passed."""
+    cached = _limits_probe.get("expand_environment")
+    if cached is not None:
+        return bool(cached)
+    import subprocess
+    try:
+        res = subprocess.run([systemd_run, "--help"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                             stderr=subprocess.DEVNULL, timeout=10)
+    except Exception:
+        return None
+    out = getattr(res, "stdout", None) or b""
+    if getattr(res, "returncode", None) != 0 or not _SCOPE_OPT_RE.search(out):
+        return None
+    supported = bool(_EXPAND_ENV_OPT_RE.search(out))
+    _limits_probe["expand_environment"] = supported
+    return supported
+
+
 def _systemd_scope_usable(systemd_run: str) -> bool:
-    """Whether a transient user scope can be started; also learns whether it takes
-    OOMPolicy=continue (scopes do since systemd 253), tried first."""
+    """Whether a transient user scope can be started safely; also learns whether it takes
+    OOMPolicy=continue (scopes do since systemd 253), tried first, and whether its command
+    arguments have to be kept verbatim with --expand-environment=no. When --help cannot
+    confirm whether --expand-environment is supported, the probe still tries
+    --expand-environment=no and never falls back to an unguarded scope."""
     cached = _limits_probe.get("systemd")
     if cached is not None:
         return bool(cached)
     import subprocess
+    expand = _scope_takes_expand_environment(systemd_run)
+    use_verbatim = expand is not False
+    verbatim = ["--expand-environment=no"] if use_verbatim else []
     ok = False
     for oom_policy in (["-p", "OOMPolicy=continue"], []):
         try:
             res = subprocess.run(
-                [systemd_run, "--user", "--scope", "--quiet", "--collect", *oom_policy,
+                [systemd_run, "--user", "--scope", "--quiet", "--collect", *verbatim, *oom_policy,
                  "-p", "TasksMax=16", "--", "true"],
                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10,
             )
@@ -3857,6 +3889,8 @@ def _systemd_scope_usable(systemd_run: str) -> bool:
         if res.returncode == 0:
             ok = True
             _limits_probe["oom_policy"] = bool(oom_policy)
+            if use_verbatim:
+                _limits_probe["expand_environment"] = True
             break
     _limits_probe["systemd"] = ok
     return ok
@@ -3868,13 +3902,16 @@ def _fresh_scope_name() -> str:
 
 
 def sandbox_scope_options() -> List[str]:
-    """systemd-run options every sandbox scope gets: a fresh unit name, and OOMPolicy=continue
-    where the probe found it accepted. With the default policy (stop) the service manager stops
+    """systemd-run options every sandbox scope gets: a fresh unit name, the command arguments
+    kept verbatim where systemd-run would otherwise expand them (_scope_takes_expand_environment),
+    and OOMPolicy=continue where the probe found it accepted. With the default policy (stop) the service manager stops
     the whole scope as soon as the kernel kills one process at MemoryMax: a reviewer's test that
     used up the memory took the reviewer down with it (2026-11-28 21:29, after 17 minutes). With
     continue the kernel still kills the largest process and the memory cap holds; the others go
     on and see that process killed, as with any memory-limited command on this host."""
     options = [f"--unit={_fresh_scope_name()}"]
+    if _limits_probe.get("expand_environment"):
+        options.append("--expand-environment=no")
     if _limits_probe.get("oom_policy"):
         options += ["-p", "OOMPolicy=continue"]
     return options

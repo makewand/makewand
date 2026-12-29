@@ -36,16 +36,24 @@ class ScopeOptionsTests(unittest.TestCase):
     def setUp(self):
         saved = dict(sandbox._limits_probe)
         self.addCleanup(lambda: (sandbox._limits_probe.clear(), sandbox._limits_probe.update(saved)))
-        sandbox._limits_probe.update(systemd=None, oom_policy=None)
+        sandbox._limits_probe.update(systemd=None, oom_policy=None, expand_environment=False)
         for name in (sandbox.SANDBOX_MEMORY_MAX_ENV, sandbox.SANDBOX_TASKS_MAX_ENV):
             os.environ.pop(name, None)
 
-    def probe(self, accepts_oom_policy, works=True):
+    def probe(self, accepts_oom_policy, works=True, help_text=None, help_rc=0, accepts_expand_env=True):
         calls = []
 
         def run(args, **_kwargs):
+            if args[1:] == ["--help"]:
+                if isinstance(help_text, BaseException):
+                    raise help_text
+                if help_text is None:
+                    raise OSError("no help")
+                return SimpleNamespace(returncode=help_rc, stdout=help_text)
             calls.append(args)
-            ok = works and (accepts_oom_policy or "OOMPolicy=continue" not in args)
+            ok = (works
+                  and (accepts_oom_policy or "OOMPolicy=continue" not in args)
+                  and (accepts_expand_env or "--expand-environment=no" not in args))
             return SimpleNamespace(returncode=0 if ok else 1)
 
         with patch("subprocess.run", side_effect=run):
@@ -80,6 +88,85 @@ class ScopeOptionsTests(unittest.TestCase):
         self.assertNotIn("OOMPolicy=continue", prefix)
         self.assertIn("MemoryMax=8G", prefix)
         self.assertTrue(any(arg.startswith("--unit=makewand-sandbox-") for arg in prefix))
+
+    def test_a_systemd_run_that_expands_arguments_is_told_to_keep_them(self):
+        # systemd 259: a scope's command arguments had ${NAME} replaced from the caller's
+        # environment and $$ turned into $, so a prompt given as an argument arrived changed.
+        sandbox._limits_probe["expand_environment"] = None
+        help_out = (
+            b"     --scope                      Run this as scope rather than service\n"
+            b"     --expand-environment=BOOL    Control expansion of environment variables\n"
+        )
+        usable, calls = self.probe(accepts_oom_policy=True, help_text=help_out)
+        self.assertTrue(usable)
+        self.assertEqual(1, len(calls))
+        for command in (calls[0], self.prefix(), self.prefix()):
+            self.assertEqual(1, command.count("--expand-environment=no"))
+            self.assertLess(command.index("--expand-environment=no"), command.index("--"))
+            self.assertIn("OOMPolicy=continue", command)
+
+    def test_a_systemd_run_without_the_option_is_not_given_it(self):
+        for help_text in (
+            b"     --scope                      Run this as scope rather than service\n"
+            b"  -p --property=NAME=VALUE        Set service or scope unit property\n",
+            b"     --scope                      Run this as scope rather than service\n"
+            b"     --expand-environment-extra   Unrelated option prefix\n",
+        ):
+            sandbox._limits_probe.update(systemd=None, oom_policy=None, expand_environment=None)
+            usable, calls = self.probe(accepts_oom_policy=True, help_text=help_text)
+            self.assertTrue(usable)
+            self.assertEqual(1, len(calls))
+            self.assertNotIn("--expand-environment=no", calls[0] + self.prefix())
+            self.assertIs(False, sandbox._limits_probe["expand_environment"])
+
+    def test_unknown_help_still_probes_with_expand_environment_no(self):
+        # If --help fails, times out, exits non-zero, or lacks --scope, never cache
+        # expand_environment=False: still probe WITH --expand-environment=no.
+        cases = (
+            (b"", 0),
+            (b"  -p --property=NAME=VALUE\n", 0),
+            (b"     --scope\n     --expand-environment=BOOL\n", 1),
+            (OSError("no help"), 0),
+            (subprocess.TimeoutExpired(["/usr/bin/systemd-run", "--help"], 10), 0),
+        )
+        for help_text, help_rc in cases:
+            with self.subTest(case="succeeds_with_opt", help_text=help_text, help_rc=help_rc):
+                sandbox._limits_probe.update(systemd=None, oom_policy=None, expand_environment=None)
+                usable, calls = self.probe(accepts_oom_policy=True, help_text=help_text,
+                                           help_rc=help_rc, accepts_expand_env=True)
+                self.assertTrue(usable)
+                self.assertEqual(1, len(calls))
+                self.assertIn("--expand-environment=no", calls[0])
+                self.assertIs(True, sandbox._limits_probe["expand_environment"])
+                prefix = self.prefix()
+                self.assertIn("--expand-environment=no", prefix)
+                self.assertLess(prefix.index("--expand-environment=no"), prefix.index("--"))
+
+            with self.subTest(case="fails_closed_without_unguarded_fallback", help_text=help_text, help_rc=help_rc):
+                sandbox._limits_probe.update(systemd=None, oom_policy=None, expand_environment=None)
+                usable, calls = self.probe(accepts_oom_policy=True, help_text=help_text,
+                                           help_rc=help_rc, accepts_expand_env=False)
+                self.assertFalse(usable)
+                self.assertTrue(calls)
+                for call in calls:
+                    self.assertIn("--expand-environment=no", call)
+                self.assertIsNone(sandbox._limits_probe["expand_environment"])
+                with patch("makewand.sandbox._trusted_system_binary", side_effect=binaries("systemd-run", "prlimit")):
+                    prefix = sandbox.sandbox_resource_limit_prefix()
+                self.assertEqual("/usr/bin/prlimit", prefix[0])
+
+    def test_the_option_is_looked_up_once(self):
+        sandbox._limits_probe["expand_environment"] = None
+        asked = []
+
+        def run(args, **_kwargs):
+            asked.append(args)
+            return SimpleNamespace(returncode=0, stdout=b"  --scope\n  --expand-environment=BOOL\n")
+
+        with patch("subprocess.run", side_effect=run):
+            self.assertIs(True, sandbox._scope_takes_expand_environment("/usr/bin/systemd-run"))
+            self.assertIs(True, sandbox._scope_takes_expand_environment("/usr/bin/systemd-run"))
+        self.assertEqual([["/usr/bin/systemd-run", "--help"]], asked)
 
     def test_a_hung_probe_is_not_waited_for_twice(self):
         calls = []
@@ -401,7 +488,7 @@ class MuseScopeTests(unittest.TestCase):
         from makewand.providers.muse import execute_muse_task
         saved = dict(sandbox._limits_probe)
         self.addCleanup(lambda: (sandbox._limits_probe.clear(), sandbox._limits_probe.update(saved)))
-        sandbox._limits_probe.update(systemd=True, oom_policy=True)
+        sandbox._limits_probe.update(systemd=True, oom_policy=True, expand_environment=True)
         with patch("makewand.config.has_subscription_configured", return_value=True), \
                 patch("makewand.health.load_status_cache", return_value={}), \
                 patch("makewand.sandbox.is_bwrap_available", return_value=True), \
@@ -415,9 +502,66 @@ class MuseScopeTests(unittest.TestCase):
         self.assertTrue(ok)
         cmd = run.call_args[0][0]
         self.assertIn("--slice=muse", cmd)
+        self.assertIn("--expand-environment=no", cmd)
+        self.assertLess(cmd.index("--expand-environment=no"), cmd.index("--"))
         self.assertIn("OOMPolicy=continue", cmd)
         self.assertTrue(any(re.fullmatch(r"--unit=makewand-sandbox-[0-9a-f]{16}", str(arg)) for arg in cmd), cmd)
         self.assertLess(cmd.index("OOMPolicy=continue"), cmd.index("bwrap"))
+
+    def test_the_muse_slice_scope_fails_closed_when_expand_environment_is_unknown(self):
+        import tempfile
+        from pathlib import Path
+        from makewand import call_budget, execution_runtime
+        from makewand.execution_contract import ExecutionRequest
+        from makewand.providers.muse import execute_muse_task
+        saved = dict(sandbox._limits_probe)
+        self.addCleanup(lambda: (sandbox._limits_probe.clear(), sandbox._limits_probe.update(saved)))
+        sandbox._limits_probe.update(systemd=None, oom_policy=None, expand_environment=None)
+
+        def fail_probe(args, **_kwargs):
+            return SimpleNamespace(returncode=1, stdout=b"")
+
+        with tempfile.TemporaryDirectory() as td:
+            ledger = Path(td) / "budget.json"
+            req = ExecutionRequest(
+                task_id="req-muse-expand-unknown",
+                stage="direct",
+                engine="muse",
+                timeout_ms=60000,
+                cwd=td,
+                readonly=True,
+                budget_file=str(ledger),
+                max_model_calls=3,
+            )
+            env = {
+                "MAKEWAND_LAYERED_BUDGET": "1",
+                "MAKEWAND_CALL_BUDGET_FILE": str(ledger),
+                "MAKEWAND_MAX_MODEL_CALLS": "3",
+                "MAKEWAND_TASK_ID": "req-muse-expand-unknown",
+            }
+            with patch.dict(os.environ, env, clear=False), \
+                    patch("makewand.config.has_subscription_configured", return_value=True), \
+                    patch("makewand.health.load_status_cache", return_value={}), \
+                    patch("makewand.sandbox.is_bwrap_available", return_value=True), \
+                    patch("makewand.sandbox._trusted_system_binary", side_effect=binaries("systemd-run")), \
+                    patch("makewand.providers.muse._is_dbus_systemd_available", return_value=True), \
+                    patch("makewand.providers.muse.detect_muse_guard", return_value=(True, "/opt/muse/muse")), \
+                    patch("makewand.providers.muse.verify_muse_guard", return_value=(True, "")), \
+                    patch("subprocess.run", side_effect=fail_probe), \
+                    patch("makewand.providers.muse.run_subprocess") as run:
+                res = execution_runtime.execute(
+                    req,
+                    lambda _rem: execute_muse_task("echo test", cwd=td, readonly=True),
+                )
+            self.assertFalse(res.success)
+            self.assertEqual(res.status, "UNVERIFIED")
+            self.assertEqual(res.error_kind, "startup_environment")
+            self.assertTrue(res.outcome_known)
+            self.assertIn("fail-closed", str(res.error))
+            self.assertFalse(run.called)
+            info = call_budget.request_budget("req-muse-expand-unknown", budget_file=str(ledger))
+            self.assertEqual(info["used"], 0)
+            self.assertEqual(info["remaining"], 3)
 
 
 if __name__ == "__main__":
