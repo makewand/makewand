@@ -49,6 +49,19 @@ class TestSandbox(unittest.TestCase):
             kwargs = run.call_args.kwargs
             self.assertEqual((kwargs["allow_network"], kwargs["readonly"], kwargs["repo_trust"]), expected, trust)
 
+    def test_untrusted_alone_makes_the_run_read_only_and_offline(self):
+        # run_in_sandbox took the trust level and applied it only without bubblewrap: a
+        # caller that passed nothing else got a writable workspace and the host network.
+        from unittest.mock import patch
+        from makewand import sandbox
+        with tempfile.TemporaryDirectory() as tmpdir:
+            written = os.path.join(tmpdir, "written")
+            with patch.object(sandbox, "wrap_bwrap", wraps=sandbox.wrap_bwrap) as wrap:
+                run_in_sandbox(["bash", "-c", f"echo no > {written}"], workspace=tmpdir, repo_trust="untrusted")
+            kwargs = wrap.call_args.kwargs
+            self.assertEqual((kwargs["readonly"], kwargs["allow_network"]), (True, False))
+            self.assertFalse(os.path.exists(written))
+
     def test_general_sandbox_isolates_home_credentials(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             # 1. Verify wrap_bwrap for general code (is_provider=False) uses tmpfs for user_home

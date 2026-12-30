@@ -87,10 +87,11 @@ the execution policy or authorize paid calls.
 
 ## Admission and deadlines
 
-Use the same absolute ledger path to share a maximum across processes:
+Use the same request ID and the same absolute ledger path to share a maximum across
+processes; without a request ID every process starts a request of its own:
 
 ```bash
-makewand codex --max-model-calls 3 --call-budget-file /tmp/task-budget.json --readonly -f task.md
+makewand codex --request-id task-42 --max-model-calls 3 --call-budget-file /tmp/task-budget.json --readonly -f task.md
 ```
 
 Admission locks the `.lock` sidecar with compatible Unix `flock` or Windows

@@ -85,8 +85,9 @@ R="$W/repo"; mkrepo "$R"
 echo "== scope 的命令参数原样传递"
 # 桩只顶替了 ai-dispatch 的两处调用；muse-guard 的三处在这里按文本核对。
 for f in ai-dispatch muse-guard/muse muse-guard/apply.sh; do
-  loose=$(grep -n 'systemd-run --user --scope' "$T/$f" | grep -v -e '--expand-environment=no')
-  [[ -z "$loose" ]] && ok "$f 的每个 scope 都带 --expand-environment=no" || bad "$f 有 scope 没带 --expand-environment=no: $loose"
+  scopes=$(grep -n 'systemd-run --user --scope' "$T/$f" || true)
+  loose=$(printf '%s\n' "$scopes" | grep -v -e '--expand-environment=no' || true)
+  [[ -n "$scopes" && -z "$loose" ]] && ok "$f 的每个 scope 都带 --expand-environment=no" || bad "$f 没找到 scope 调用，或有 scope 没带 --expand-environment=no: $loose"
 done
 
 echo "== 参数边界"

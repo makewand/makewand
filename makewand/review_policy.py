@@ -160,7 +160,7 @@ def validate_review_dispatch(policy, provider, model, effort, discovered):
         raise ValueError(reason)
     if not effort:
         # Without it the adapter picks a default and the launch check would refuse a "changed" effort.
-        raise ValueError("高风险审查需要明确的推理档：用 --effort 指定（AGY 用带推理档后缀的模型 ID，如 gemini-4-carbon-high）")
+        raise ValueError("高风险审查需要明确的推理档：用 --effort 指定（AGY 用带推理档后缀的模型 ID，如 gemini-4-neon-high）")
     if provider != "agy":
         from makewand.discovery import normalize_provider_effort
         launched = normalize_provider_effort(provider, effort, model=model) or effort

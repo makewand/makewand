@@ -67,7 +67,7 @@ def test_limit_from_the_environment_counts_as_stated(isolated, monkeypatch):
 
 def test_limit_the_command_line_filled_in_counts_as_default(isolated, monkeypatch):
     monkeypatch.setenv("MAKEWAND_MAX_MODEL_CALLS", "3")
-    monkeypatch.setenv("MAKEWAND_MAX_MODEL_CALLS_DEFAULTED", "1")
+    monkeypatch.setenv("MAKEWAND_MAX_MODEL_CALLS_DEFAULTED", "3")
     data = _scoped_ledger()
     layered_budget.scopes(data, "named", 3)
     counter = data["scopes"]["tasks"]["named"]
@@ -78,7 +78,7 @@ def test_the_filled_in_default_does_not_take_back_a_raised_limit(isolated, monke
     # After `budget request --set-limit 6`, a dispatch that carried only the request ID
     # lowered the limit to the default 3 again and was refused.
     monkeypatch.setenv("MAKEWAND_MAX_MODEL_CALLS", "3")
-    monkeypatch.setenv("MAKEWAND_MAX_MODEL_CALLS_DEFAULTED", "1")
+    monkeypatch.setenv("MAKEWAND_MAX_MODEL_CALLS_DEFAULTED", "3")
     data = _scoped_ledger()
     layered_budget.scopes(data, "named", 3)
     data["scopes"]["tasks"]["named"]["maximum"] = 6  # what budget request --set-limit writes
@@ -94,7 +94,7 @@ def test_a_maximum_the_caller_passes_tightens_under_the_filled_in_default(isolat
     # The marker is process-wide. It described every maximum, so with it set a caller's own
     # smaller maximum no longer lowered a raised limit.
     monkeypatch.setenv("MAKEWAND_MAX_MODEL_CALLS", "3")
-    monkeypatch.setenv("MAKEWAND_MAX_MODEL_CALLS_DEFAULTED", "1")
+    monkeypatch.setenv("MAKEWAND_MAX_MODEL_CALLS_DEFAULTED", "3")
     data = _scoped_ledger()
     layered_budget.scopes(data, "named", 3)
     data["scopes"]["tasks"]["named"]["maximum"] = 6
@@ -102,6 +102,76 @@ def test_a_maximum_the_caller_passes_tightens_under_the_filled_in_default(isolat
     assert data["scopes"]["tasks"]["named"]["maximum"] == 2
     layered_budget.scopes(data, "chosen", 2)
     assert data["scopes"]["tasks"]["chosen"]["maximum_source"] == "stated"
+
+
+def test_the_filled_in_default_lowers_a_limit_nobody_chose(isolated, monkeypatch):
+    # An entry point without a limit (a real probe that inherited the request ID) starts the
+    # request at 200. The 3 the command line fills in left it there, and route printed 200.
+    from makewand import budget_watch
+    monkeypatch.delenv("MAKEWAND_MAX_MODEL_CALLS")
+    data = _scoped_ledger()
+    layered_budget.scopes(data, "probed", None)
+    counter = data["scopes"]["tasks"]["probed"]
+    assert (counter["maximum"], layered_budget.maximum_chosen(counter)) == (layered_budget.DEFAULT_PROJECT, False)
+    monkeypatch.setenv("MAKEWAND_MAX_MODEL_CALLS", "3")
+    monkeypatch.setenv("MAKEWAND_MAX_MODEL_CALLS_DEFAULTED", "3")
+    layered_budget.scopes(data, "probed", 3)
+    assert counter["maximum"] == 3
+
+
+def test_the_filled_in_default_does_not_lower_a_limit_stated_at_the_start(isolated, monkeypatch):
+    monkeypatch.delenv("MAKEWAND_MAX_MODEL_CALLS")
+    data = _scoped_ledger()
+    layered_budget.scopes(data, "batch", 10)
+    monkeypatch.setenv("MAKEWAND_MAX_MODEL_CALLS", "3")
+    monkeypatch.setenv("MAKEWAND_MAX_MODEL_CALLS_DEFAULTED", "3")
+    layered_budget.scopes(data, "batch", 3)
+    counter = data["scopes"]["tasks"]["batch"]
+    assert (counter["maximum"], layered_budget.maximum_chosen(counter)) == (10, True)
+
+
+def test_a_limit_put_in_the_environment_after_the_default_counts_as_stated(isolated, monkeypatch):
+    # The marker names the value that was filled in: a child whose wrapper lowered the
+    # inherited limit states that limit, though it inherited the marker too.
+    monkeypatch.setenv("MAKEWAND_MAX_MODEL_CALLS", "3")
+    monkeypatch.setenv("MAKEWAND_MAX_MODEL_CALLS_DEFAULTED", "3")
+    data = _scoped_ledger()
+    layered_budget.scopes(data, "named", None)
+    data["scopes"]["tasks"]["named"]["maximum"] = 6
+    monkeypatch.setenv("MAKEWAND_MAX_MODEL_CALLS", "1")
+    layered_budget.scopes(data, "named", None)
+    assert data["scopes"]["tasks"]["named"]["maximum"] == 1
+
+
+def test_a_limit_set_to_what_the_request_began_with_is_a_choice(isolated, tmp_path, monkeypatch):
+    # A request an entry point without a limit began holds 200. Once the filled-in default
+    # had lowered it, `budget request --set-limit 200` gave it a number equal to the initial
+    # one: by the numbers alone nobody had chosen it, and the next default lowered it again.
+    from makewand import budget_watch
+
+    def call():
+        budget.complete(budget.reserve("codex", "fast", task_id="probed"), True, 0)
+
+    def defaulted(value):
+        monkeypatch.setenv("MAKEWAND_MAX_MODEL_CALLS", value)
+        monkeypatch.setenv("MAKEWAND_MAX_MODEL_CALLS_DEFAULTED", value)
+
+    def counter():
+        return json.loads((tmp_path / "calls.json").read_text())["scopes"]["tasks"]["probed"]
+
+    monkeypatch.delenv("MAKEWAND_MAX_MODEL_CALLS")
+    call()
+    assert (counter()["maximum"], counter()["maximum_source"]) == (layered_budget.DEFAULT_PROJECT, "default")
+    defaulted("3")
+    call()
+    assert counter()["maximum"] == 3
+    monkeypatch.delenv("MAKEWAND_MAX_MODEL_CALLS_DEFAULTED")
+    monkeypatch.setenv("MAKEWAND_MAX_MODEL_CALLS", "200")
+    assert budget.request_budget("probed", maximum=200)["maximum"] == 200
+    defaulted("3")
+    call()
+    assert (counter()["maximum"], counter()["initial_maximum"]) == (200, layered_budget.DEFAULT_PROJECT)
+    assert budget_watch.request_maximum("probed", str(tmp_path / "calls.json")) == 200
 
 
 def test_only_task_counters_carry_provenance(isolated):

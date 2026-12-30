@@ -209,6 +209,39 @@ class LedgerLockWaitTests(unittest.TestCase):
                             call_budget.lease_update(attempt, action, os.getpid(), deadline=clock.now + remaining, **arguments)
                     self.assertTrue(low <= clock.now - 1000.0 <= high, clock.now - 1000.0)
 
+    def test_recording_a_stopped_process_gives_up_after_one_lock_wait(self):
+        # provider_process_lease retries "stopped". Every round began a 60-second wait of its
+        # own, so a ledger held that long kept a finished call for three minutes.
+        from makewand import execution_runtime
+        arguments = dict(budget_file=str(self.ledger), max_model_calls=4)
+        attempt = self.reserve()
+        call_budget.start(attempt, **arguments)
+        context = {"_attempt": attempt, "_budget_file": str(self.ledger), "_max_model_calls": 4}
+        clock = FakeClock()
+        with patch.object(call_budget, "time", clock.module()), \
+                patch.object(execution_runtime, "current_context", lambda: context), \
+                patch("makewand.shared_capacity.tool_update", lambda *args, **kwargs: None), \
+                self.held_ledger_lock():
+            with self.assertRaises(call_budget.BudgetDeadlineError):
+                execution_runtime.provider_process_lease("stopped")
+        self.assertTrue(59 <= clock.now - 1000.0 <= 62, clock.now - 1000.0)
+
+    def test_recording_a_stopped_process_still_retries_another_failure(self):
+        from makewand import execution_runtime
+        calls = []
+
+        def flaky(*args, **kwargs):
+            calls.append(args[1])
+            if len(calls) == 1:
+                raise OSError("interrupted")
+
+        with patch.object(call_budget, "lease_update", flaky), \
+                patch.object(execution_runtime, "current_context", lambda: {"_attempt": "a"}), \
+                patch("makewand.shared_capacity.tool_update", lambda *args, **kwargs: None), \
+                patch.object(execution_runtime.time, "sleep", lambda _seconds: None):
+            execution_runtime.provider_process_lease("stopped")
+        self.assertEqual(calls, ["stopped", "stopped"])
+
     def test_other_transactions_without_a_deadline_still_give_up_after_five_seconds(self):
         attempt = self.reserve()
         clock = FakeClock()

@@ -462,7 +462,10 @@ def provider_process_lease(action, pid=None, deadline=None):
             call_budget.lease_update(context.get("_attempt"), action, pid, deadline=deadline,
                                     budget_file=context.get("_budget_file"), max_model_calls=context.get("_max_model_calls"))
             return
-        except (OSError, RuntimeError):
-            if action not in ("launch_failed", "stopped") or retry == 2:
+        except (OSError, RuntimeError) as error:
+            # "stopped" waits for the lock as long as a running process may: once that whole
+            # wait is used, another round would only add to it.
+            if (action not in ("launch_failed", "stopped") or retry == 2
+                    or (action == "stopped" and isinstance(error, call_budget.BudgetDeadlineError))):
                 raise
             time.sleep(.05 * (retry + 1))

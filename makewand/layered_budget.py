@@ -182,11 +182,10 @@ def scopes(data, task, maximum):
     task = task or os.environ.get("MAKEWAND_TASK_ID") or "legacy-task"
     project = project_ref()
     keys = [("tasks", task), ("projects", project + ":" + day), ("machine", day)]
-    filled_in = os.environ.get("MAKEWAND_MAX_MODEL_CALLS")
-    stated = maximum if maximum is not None else filled_in
-    # The marker describes the value the command line put in the environment: a caller that
-    # passes another maximum chose it.
-    defaulted = bool(os.environ.get("MAKEWAND_MAX_MODEL_CALLS_DEFAULTED")) and str(stated) == str(filled_in)
+    stated = maximum if maximum is not None else os.environ.get("MAKEWAND_MAX_MODEL_CALLS")
+    # The marker names the value the command line filled in. Any other value, passed in or
+    # put in the environment since, is somebody's choice.
+    defaulted = stated is not None and str(stated) == os.environ.get("MAKEWAND_MAX_MODEL_CALLS_DEFAULTED")
     source = "stated" if stated is not None and not defaulted else "default"
     limits = [positive(stated if stated is not None else DEFAULT_PROJECT),
               positive(os.environ.get("MAKEWAND_PROJECT_DAILY_CALLS", DEFAULT_PROJECT)),
@@ -196,15 +195,26 @@ def scopes(data, task, maximum):
         if counter is None:
             counter = s[group][key] = {"maximum": limit, "used": 0}
             if group == "tasks":
-                # A later, smaller limit lowers maximum; these keep what the task was given.
+                # A later, smaller limit lowers maximum; initial_maximum keeps what the task was
+                # given, and the source becomes "stated" once somebody sets the maximum.
                 counter.update(initial_maximum=limit, maximum_source=source)
         # Tightening only changes this scope, never the machine or another task. The 3 the
-        # command line fills in for a request ID is nobody's choice: it starts a new request,
-        # and does not take back a limit raised with `budget request --set-limit`.
-        if group != "tasks" or source == "stated":
+        # command line fills in for a request ID is nobody's choice: it lowers a maximum nobody
+        # chose either, and does not take back one that was stated or raised.
+        if group != "tasks" or source == "stated" or not maximum_chosen(counter):
             counter["maximum"] = min(counter["maximum"], limit)
         counter["last_used"] = s["clock"]
     return [[group, key] for group, key in keys]
+
+
+def maximum_chosen(counter):
+    """Whether somebody chose this request's maximum: it was stated when the request began
+    or set with `budget request --set-limit` (both recorded as the source), or it differs
+    from the initial one (lowered by a stated limit; raised by a version that did not record
+    the source). Nobody chose the 200 an entry point without a limit starts a request with,
+    nor the 3 the command line fills in."""
+    return (counter.get("maximum_source") == "stated"
+            or counter["maximum"] != counter.get("initial_maximum", counter["maximum"]))
 
 
 def _day_span(s, group, key, today):
