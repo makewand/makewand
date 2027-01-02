@@ -120,9 +120,9 @@ with `--request-id` and no stated maximum gets 3: that filled-in value starts a
 new request and never lowers a maximum somebody chose (stated when the request
 began, or changed since), and `route` then prints the maximum the ledger holds. A
 request begun without any maximum, by a real probe that inherited its ID for
-example, holds 200; nobody chose that, so the filled-in 3 lowers it. The execution
-library requires a
-ledger path when a maximum is set; it cannot silently start a second
+example, holds 200 if its calls are counted at all (with a ledger, a daily limit or
+the capacity policy); nobody chose that, so the filled-in 3 lowers it. The execution
+library requires a ledger path when a maximum is set; it cannot silently start a second
 independent budget. With neither a stated maximum nor a request ID, no
 per-request maximum applies. This is a dispatch limit, not a vendor billing or
 token limit. A

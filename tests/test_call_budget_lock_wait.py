@@ -10,7 +10,9 @@ try:
 except ImportError:
     from tests import _isolation  # noqa: F401
 
+import json
 import os
+import sys
 import tempfile
 import threading
 import time
@@ -222,9 +224,43 @@ class LedgerLockWaitTests(unittest.TestCase):
                 patch.object(execution_runtime, "current_context", lambda: context), \
                 patch("makewand.shared_capacity.tool_update", lambda *args, **kwargs: None), \
                 self.held_ledger_lock():
-            with self.assertRaises(call_budget.BudgetDeadlineError):
-                execution_runtime.provider_process_lease("stopped")
+            execution_runtime.provider_process_lease("stopped")  # nothing raised: the process has ended
         self.assertTrue(59 <= clock.now - 1000.0 <= 62, clock.now - 1000.0)
+
+    def test_a_finished_answer_survives_a_ledger_locked_past_that_wait(self):
+        # The lock is held for 90 seconds from the moment the process has ended. Recording the
+        # end gives up after 60; raising there replaced the finished answer with UNKNOWN.
+        from makewand import execution_runtime
+        from makewand.execution_contract import ExecutionRequest
+        from makewand.providers import base
+        clock = FakeClock()
+        held, real_update, actions = threading.Event(), call_budget.lease_update, []
+
+        def hold():
+            with self.held_ledger_lock():
+                held.set()
+                clock.passed.wait(30)
+
+        def update(attempt, action="heartbeat", *args, **kwargs):
+            if action == "stopped" and "stopped" not in actions:
+                clock.target = clock.now + 90
+                holder.start()
+                held.wait(30)
+            actions.append(action)
+            return real_update(attempt, action, *args, **kwargs)
+
+        holder = threading.Thread(target=hold)
+        request = ExecutionRequest(task_id="locked", stage="provider", engine="synthetic", repo_trust="trusted",
+                                   budget_file=str(self.ledger), max_model_calls=4)
+        with patch.object(call_budget, "time", clock.module()), patch.object(call_budget, "lease_update", update), \
+                patch.dict(os.environ, MAKEWAND_LAYERED_BUDGET="1"):  # the layered ledger records the process
+            result = execution_runtime.execute(request, lambda _remaining: (lambda run: (run[0] == 0, run[1], run[3]))(
+                base.run_subprocess([sys.executable, "-I", "-c", "print('ANSWER')"], timeout=30)))
+        holder.join(30)
+        self.assertEqual(actions.count("stopped"), 1)
+        self.assertEqual((result.status, (result.output or "").strip()), ("PASSED", "ANSWER"), result.error)
+        data = json.loads(self.ledger.read_text())
+        self.assertEqual(([entry["status"] for entry in data["attempts"]], data["leases"]), (["completed"], {}))
 
     def test_recording_a_stopped_process_still_retries_another_failure(self):
         from makewand import execution_runtime

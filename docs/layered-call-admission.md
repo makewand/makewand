@@ -14,7 +14,7 @@ points that state no limit and share one task for a whole process, such as
 `serve`, get 200; a CLI call with neither a request ID, a limit nor a ledger
 is not accounted here at all. Nobody chose that 200: a later CLI call that names
 the same request and states no limit lowers it to 3. It leaves alone a limit that
-was stated or set with `budget request --set-limit`.
+was stated when the request began or has changed since.
 A task counter records the limit it was created with (`initial_maximum`) and
 whether a caller stated it (`maximum_source`: `stated` or `default`). A later,
 smaller limit lowers `maximum` only, so what the task was given stays visible.
