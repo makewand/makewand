@@ -75,6 +75,12 @@ class RoutingCliTests(unittest.TestCase):
         self.assertEqual(self.route_json(*common, "--request-id", "new-42", quota={})["budget"], 3)
         stated = self.route_json(*common, "--request-id", "raised-42", "--max-model-calls", "2", quota={})
         self.assertEqual(stated["budget"], 2)
+        # A request ID that is only inherited gets the same answer.
+        inherited = self.route_json(*common, quota={}, extra_env={"MAKEWAND_TASK_ID": "raised-42"})
+        self.assertEqual((inherited["budget"], inherited["request_budget"]), (6, 6))
+        limited = self.route_json(*common, quota={}, extra_env={"MAKEWAND_TASK_ID": "raised-42",
+                                                                "MAKEWAND_MAX_MODEL_CALLS": "2"})
+        self.assertEqual(limited["budget"], 2)
 
     def test_route_does_not_print_the_limit_of_a_request_the_ledger_would_drop(self):
         # The counter of a request idle past the retention period stays in the file until the
@@ -88,12 +94,26 @@ class RoutingCliTests(unittest.TestCase):
         unreadable = self.route_json(*common, quota={})
         self.assertEqual((unreadable["budget"], unreadable["request_budget"]), (3, 3))
 
-    def raised_ledger(self, last_used):
+    def test_route_does_not_print_a_limit_nobody_chose(self):
+        # A request an entry point without a limit began holds 200. Route printed
+        # --max-model-calls 200, and the printed command stated it.
+        ledger = self.raised_ledger(time.time(), maximum=200, initial=200)
+        common = ("review", "normal", "--simple", "--call-budget-file", str(ledger), "--request-id", "raised-42")
+        unchosen = self.route_json(*common, quota={})
+        self.assertEqual((unchosen["budget"], unchosen["request_budget"]), (3, 3))
+        for candidate in unchosen["candidates"]:
+            self.assertIn("--max-model-calls 3", candidate["command"])
+        # The same 200, stated when the request began, is the request's limit.
+        ledger = self.raised_ledger(time.time(), maximum=200, initial=200, source="stated")
+        self.assertEqual(self.route_json(*common, quota={})["budget"], 200)
+
+    def raised_ledger(self, last_used, maximum=6, initial=3, source="default"):
         ledger = self.base / "calls.json"
         ledger.write_text(json.dumps({
             "schema": 1, "maximum": 1000, "attempts": [],
             "scopes": {"day": "", "clock": 0, "projects": {}, "machine": {},
-                       "tasks": {"raised-42": {"maximum": 6, "used": 3, "last_used": last_used}}},
+                       "tasks": {"raised-42": {"maximum": maximum, "used": 3, "initial_maximum": initial,
+                                               "maximum_source": source, "last_used": last_used}}},
         }), encoding="utf-8")
         return ledger
 

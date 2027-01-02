@@ -132,6 +132,21 @@ class TestUnsafeHostExecGate(HostExecCase):
         self.assertIn("--repo-trust=untrusted", message)
         self.assertIn("--repo-trust=untrusted", err.getvalue())
 
+    def test_untrusted_review_stops_before_git_reads_the_repository_on_the_host(self):
+        # With the variable set, the review of an untrusted repository went on to run git on
+        # the host and was refused only when the reviewer was dispatched.
+        from makewand import orchestrator
+        from makewand.execution_contract import EXIT_UNVERIFIED
+        self.write_config(self.valid_ack())
+        with self.env("1"), patch("makewand.sandbox.is_bwrap_available", return_value=False), \
+                patch("subprocess.run", side_effect=AssertionError("a command ran on the host")), \
+                patch("subprocess.Popen", side_effect=AssertionError("a command ran on the host")), \
+                patch.object(orchestrator, "_print_json") as printed:
+            code = orchestrator._run_review_impl(cwd=str(self.ws), output_json=True, repo_trust="untrusted")
+        self.assertEqual(code, EXIT_UNVERIFIED)
+        self.assertEqual(printed.call_args.args[0]["error"], "Untrusted repository requires Bubblewrap sandbox")
+        self.assertEqual(self.audit_lines(), [])
+
     def test_ack_bound_to_other_host_or_old_version_is_refused(self):
         for bad in (
             {"unsafe_host_exec_ack_host": "some-other-machine"},

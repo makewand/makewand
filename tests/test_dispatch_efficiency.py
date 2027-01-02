@@ -9,6 +9,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -118,3 +119,32 @@ with patch("makewand.cli._dispatch_parsed_command", synthetic):
             ledger = json.loads((base / "config" / "call-budget.json").read_text())
             self.assertEqual(ledger["scopes"]["tasks"]["env-task-id-99"]["used"], 3)
             self.assertEqual(ledger["scopes"]["tasks"]["env-task-id-99"]["maximum"], 3)
+
+    def test_the_default_the_command_line_fills_in_keeps_a_raised_limit(self):
+        # What cli.py writes into the environment and what the ledger compares it with have to
+        # agree: a request raised to 6 after 3 calls is not pulled back by a command without a limit.
+        provider_child = r'''
+import sys
+from unittest.mock import patch
+sys.path.insert(0, sys.argv.pop(1))
+from makewand import call_budget, cli
+def admit(args, **_kwargs):
+    call_budget.reserve("synthetic", "fast", task_id=args.request_id)
+with patch("makewand.cli._dispatch_parsed_command", admit):
+    cli._main()
+'''
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            env = {key: value for key, value in os.environ.items() if not key.startswith("MAKEWAND_")}
+            env.update(HOME=tmp, XDG_STATE_HOME=str(base / "state"), XDG_CACHE_HOME=str(base / "cache"),
+                       XDG_CONFIG_HOME=str(base / "config"), MAKEWAND_CONFIG_DIR=str(base / "config"),
+                       MAKEWAND_CALL_BUDGET_FILE=str(base / "calls.json"), MAKEWAND_NO_DAEMON="1")
+            raised = {"maximum": 6, "used": 3, "initial_maximum": 3, "maximum_source": "default", "last_used": time.time()}
+            (base / "calls.json").write_text(json.dumps({"schema": 1, "maximum": 1000, "attempts": [], "scopes": {
+                "day": "", "clock": 0, "projects": {}, "machine": {}, "tasks": {"raised": raised}}}))
+            result = subprocess.run(
+                [sys.executable, "-I", "-c", provider_child, str(ROOT), "codex", "hello", "--readonly", "--request-id", "raised"],
+                cwd=tmp, env=env, capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=20)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            counter = json.loads((base / "calls.json").read_text())["scopes"]["tasks"]["raised"]
+            self.assertEqual((counter["maximum"], counter["used"]), (6, 4))

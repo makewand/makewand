@@ -4306,6 +4306,9 @@ def run_in_sandbox(
     MAKEWAND_UNSAFE_HOST_EXEC=1 *and* the recorded one-time acknowledgment
     (shared with the Go engine); every such execution is audited.
     """
+    if repo_trust == "untrusted":
+        # The trust level decides by itself: no caller gets a writable or networked run with it.
+        readonly, allow_network = True, False
     exec_cmd = cmd
     bwrap_avail = is_bwrap_available()
     req_seccomp = os.environ.get(SECCOMP_REQUIRE_ENV) == "1"

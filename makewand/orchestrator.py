@@ -293,7 +293,9 @@ def _run_review_impl(cwd: Optional[str] = None, stream: bool = False, timeout: i
 
     if repo_trust == "untrusted":
         from makewand.sandbox import is_bwrap_available
-        if not is_bwrap_available() and os.environ.get("MAKEWAND_UNSAFE_HOST_EXEC") != "1":
+        # The acknowledged host fallback is for trusted work: without the sandbox an untrusted
+        # review stops here, before git reads the repository on the host.
+        if not is_bwrap_available():
             if output_json:
                 _print_json({
                     "pass": False,

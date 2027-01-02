@@ -20,8 +20,10 @@ makewand route review hard --risk high --self codex --not claude \
 The example excludes the named family; choose the actual implementation family.
 With a request ID, route's candidate commands and escalation hints carry that ID,
 caller, total cap and ledger path (including custom paths).
-Using `--request-id` without an explicit cap defaults to 3. An integration using
-only the legacy task-ID environment keeps its existing defaults; set both the ID
+Using `--request-id` without an explicit cap defaults to 3, and so does a provider
+command or `review` that only inherits `MAKEWAND_TASK_ID`. Other entry points that
+inherit only the ID state no limit: the request gets the library default of 200, or is
+not counted at all without a ledger, a daily limit or the capacity policy. Set both the ID
 and `MAKEWAND_MAX_MODEL_CALLS` to establish a bounded user request. `--max-model-calls` is the
 request's total, including failed calls, reviewers and repairs; it is not a fresh
 allowance per command. Keep the same total on later commands: admission may

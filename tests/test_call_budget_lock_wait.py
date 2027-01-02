@@ -10,7 +10,9 @@ try:
 except ImportError:
     from tests import _isolation  # noqa: F401
 
+import json
 import os
+import sys
 import tempfile
 import threading
 import time
@@ -208,6 +210,45 @@ class LedgerLockWaitTests(unittest.TestCase):
                         with self.assertRaises(call_budget.BudgetDeadlineError):
                             call_budget.lease_update(attempt, action, os.getpid(), deadline=clock.now + remaining, **arguments)
                     self.assertTrue(low <= clock.now - 1000.0 <= high, clock.now - 1000.0)
+
+    def test_a_lock_held_past_one_wait_after_a_process_has_ended_loses_nothing(self):
+        # One attempt runs more than one process: the bubblewrap self-test, then the provider.
+        # Recording the end of a process is retried, each round with a lock wait of its own
+        # (docs/layered-call-admission.md). With a single round the 90 seconds here left the
+        # provider unstarted and the call UNKNOWN.
+        from makewand import execution_runtime
+        from makewand.execution_contract import ExecutionRequest
+        from makewand.providers import base
+        clock = FakeClock()
+        held, real_update = threading.Event(), call_budget.lease_update
+
+        def hold():
+            with self.held_ledger_lock():
+                held.set()
+                clock.passed.wait(30)
+
+        def update(attempt, action="heartbeat", *args, **kwargs):
+            if action == "stopped" and not held.is_set():
+                clock.target = clock.now + 90
+                holder.start()
+                held.wait(30)
+            return real_update(attempt, action, *args, **kwargs)
+
+        def provider(_remaining):
+            base.run_subprocess([sys.executable, "-I", "-c", "pass"], timeout=30)
+            code, output, _stderr, error = base.run_subprocess([sys.executable, "-I", "-c", "print('ANSWER')"], timeout=30)
+            return code == 0, output, error
+
+        holder = threading.Thread(target=hold)
+        request = ExecutionRequest(task_id="locked", stage="provider", engine="synthetic", repo_trust="trusted",
+                                   budget_file=str(self.ledger), max_model_calls=4)
+        with patch.object(call_budget, "time", clock.module()), patch.object(call_budget, "lease_update", update), \
+                patch.dict(os.environ, MAKEWAND_LAYERED_BUDGET="1"):  # the layered ledger records the processes
+            result = execution_runtime.execute(request, provider)
+        holder.join(30)
+        self.assertEqual((result.status, (result.output or "").strip()), ("PASSED", "ANSWER"), result.error)
+        data = json.loads(self.ledger.read_text())
+        self.assertEqual(([entry["status"] for entry in data["attempts"]], data["leases"]), (["completed"], {}))
 
     def test_other_transactions_without_a_deadline_still_give_up_after_five_seconds(self):
         attempt = self.reserve()

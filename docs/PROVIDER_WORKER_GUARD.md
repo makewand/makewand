@@ -21,8 +21,6 @@ never probes. Help on a refused management command is also refused.
 | --- | --- |
 | `search` | Searches the selected repository using bounded file reads in worker mode. It skips ripgrep, whose inherited configuration can launch a `--pre` process. No provider, credential/config reader, state refresh, or disk cache. Accepts only `-C`/`--cwd`, search bounds and help. |
 | `repomap` | Reads source files and extracts symbols with AST/regex/optional local parsers. In worker mode it traverses files without Git: even `git ls-files` can execute a repository fsmonitor hook. Parser caches are in memory. Accepts only `-C`/`--cwd`, output bounds, JSON and help. |
-| `help` | Prints static command help; no positional target or changed global option is allowed. |
-| `completion bash`, `completion fish`, `completion powershell`, `completion zsh` | Print static shell completion scripts to stdout, without querying providers. All four accept help; only fish, powershell and zsh accept `--no-descriptions`. Executing a generated dynamic completion request (`__complete`) remains refused. |
 | A single `-h`, `--help`, `-v`, or `--version` | Static root help/version only, with no accompanying command or option. Each engine still validates its supported spelling. |
 
 Repository queries report content the caller can already read in the selected

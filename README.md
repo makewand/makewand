@@ -146,7 +146,7 @@ makewand outcome codex 2 implement pass --model gpt-6-astra --effort high
 
 `--simple` 从各工具的本地模型目录中按档位最多选一个候选，AGY 只选原生 Gemini。目录更新后，再次运行路由即可使用新型号。已有目录但没有合适型号时跳过该工具，缺少目录时由工具适配器在派发时解析档位。普通复审可用 `--rereview --review-author <实际实现模型>` 排除实现方家族，也可重复指定 `--exclude-review-family`。升档提示会保留这些限制。
 
-`route` 和 Python 订阅 CLI 启动还共用当前账号/模型的额度检查：真实拒绝记录与官方各时间窗口分别保留，默认保留 0%，正余额仍可派发，0% 或供应商拒绝会停止。可用 `MAKEWAND_QUOTA_RESERVE_PERCENT` 显式保留余量，或在策略文件中为 Codex 和 Claude 分别设置周用量上限。模型子限额只影响相应模型，AGY 的 Gemini 限流不会推断为 Opus/Sonnet 没额度；`mark` 的标记按整个工具记，只提醒并把它排在后面，不拦截。Codex 通过只读 `account/rateLimits/read` 查询实际窗口，不发送生成请求；未知桶不会冒充模型或共享额度。未观察到额度、身份或重置后新状态时显示未知；本地削峰与并发保护继续独立生效。
+`route` 和 Python 订阅 CLI 启动还共用当前账号/模型的额度检查：真实拒绝记录与官方各时间窗口分别保留，默认保留 0%，正余额仍可派发，0% 或供应商拒绝会停止。可用 `MAKEWAND_QUOTA_RESERVE_PERCENT` 显式保留余量，或在策略文件中为 Codex 和 Claude 分别设置周用量上限。模型子限额只影响相应模型，AGY 的 Gemini 限流不会推断为 Opus/Sonnet 没额度；`mark` 的标记默认按整个工具记，加 `--model` 时只记那个模型，都只提醒并把它排在后面，不拦截。Codex 通过只读 `account/rateLimits/read` 查询实际窗口，不发送生成请求；未知桶不会冒充模型或共享额度。未观察到额度、身份或重置后新状态时显示未知；本地削峰与并发保护继续独立生效。
 
 `mark <工具> <时长>` 的时长为 d/h/m/s 组合（如 `6h`、`93h17m`、`2d`，最长 365 天），`--reason` 可选。`outcome <工具> <档> <类型> pass|fail` 可附 `--model`、`--effort`、`--seconds`、`--calls`。标记与成绩保存在 makewand 私有状态目录的 `routing/` 下（`MAKEWAND_ROUTING_DIR` 可改）。三个命令都不调用模型；在 provider worker（`MAKEWAND_PROVIDER_WORKER=1`）内被拒绝。
 

@@ -117,8 +117,10 @@ request to the OpenAI Responses API instead, while `api_policy` stays
   than containing them is answered without the code having been read. The answer
   comes back on stdout with exit code 0 and the engine is still reported as `codex`.
   The relay shows only in two stderr lines, in `source: "api"` of the execution
-  evidence, `route: "api"` of the usage ledger and `account_ref: "codex:api:…"` of
-  the call budget ledger.
+  evidence and `route: "api"` of the usage ledger. The call budget ledger names it
+  (`account_ref: "codex:api:…"`) only when the relay began after the Codex CLI had run
+  and was admitted as a call of its own; a relay chosen before launch stays on the
+  original row.
 - It starts on what the Codex CLI prints for a used-up quota and also for a
   rate-limit (429) refusal, and before launch when the official quota reading is at
   its limit. Writable tasks never relay. High-risk reviews relay only with
@@ -140,8 +142,9 @@ request to the OpenAI Responses API instead, while `api_policy` stays
 - 发出去的只有提示词文本。模型没有工具、读不到仓库，请求里也不会告诉它这一点：
   任务只给文件路径而不附内容的审查，是在没读代码的情况下作答的。答案从标准输出
   返回，退出码 0，引擎仍显示为 `codex`。能看出走了接力的只有标准错误里的两行提示、
-  执行证据的 `source: "api"`、用量账本的 `route: "api"` 和调用预算账本的
-  `account_ref: "codex:api:…"`。
+  执行证据的 `source: "api"` 和用量账本的 `route: "api"`。调用预算账本只在 Codex CLI
+  已经跑过、接力另算一次调用时才记有 `account_ref: "codex:api:…"`；启动前就改走接力的，
+  账本里仍是原来那一行。
 - Codex CLI 打印额度用完时触发，打印限流（429）拒绝时同样触发；启动前官方额度读数
   已到上限时也触发。可写任务从不接力。高风险审查只有设置了
   `codex_free_api.allow_high_risk_review` 才接力。
@@ -160,7 +163,7 @@ Windows 代码仍在包内，但 v4.0.0 起没有 CI 门禁运行它；原生 Wi
 | Version | Supported | Notes |
 | --- | --- | --- |
 | `master` (source install via `scripts/install.sh` / `makewand-deploy`) | Yes | Receives all current security fixes |
-| `<= v4.0.0` (including `v3.3.0` releases) | No | Superseded by `master`; no further fixes |
+| `v3.3.x` and earlier (tagged releases) | No | Superseded by `master`; no further fixes |
 
 仅支持从 `master` 源码安装（`scripts/install.sh` / `makewand-deploy`）；更早的版本与历史 Release 不再提供修复支持。
 

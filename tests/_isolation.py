@@ -66,7 +66,8 @@ LEGACY_ARTIFACTS_ROOT = Path("/tmp/makewand-artifacts")
 
 _SCRUB_SUFFIXES = ("_API_KEY", "_AUTH_TOKEN", "_BASE_URL", "_MODEL")
 # The CLI infers --caller from the calling tool's session variables: all of them go.
-_SCRUB_PREFIXES = ("MAKEWAND_", "LOCAL_MODEL_", "OLLAMA_", "CODEX_", "ANTIGRAVITY_", "CLAUDECODE", "CLAUDE_CODE_")
+_SCRUB_PREFIXES = ("MAKEWAND_", "LOCAL_MODEL_", "OLLAMA_", "CODEX_", "ANTIGRAVITY_", "CLAUDECODE", "CLAUDE_CODE_",
+                   "GEMINI_", "AGY_")
 # Proxy settings, compared upper-case: urllib and the provider CLIs honour both
 # cases. Every other "*_PROXY" variable (NODE_USE_ENV_PROXY, npm_config_proxy's
 # https twin, PIP_PROXY, GLOBAL_AGENT_HTTP_PROXY) goes too.

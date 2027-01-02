@@ -87,10 +87,11 @@ the execution policy or authorize paid calls.
 
 ## Admission and deadlines
 
-Use the same absolute ledger path to share a maximum across processes:
+Use the same request ID and the same absolute ledger path to share a maximum across
+processes; without a request ID every process starts a request of its own:
 
 ```bash
-makewand codex --max-model-calls 3 --call-budget-file /tmp/task-budget.json --readonly -f task.md
+makewand codex --request-id task-42 --max-model-calls 3 --call-budget-file /tmp/task-budget.json --readonly -f task.md
 ```
 
 Admission locks the `.lock` sidecar with compatible Unix `flock` or Windows
@@ -116,9 +117,12 @@ permission changes or writes.
 
 `--max-model-calls` states a request's maximum at the CLI entry point. A call
 with `--request-id` and no stated maximum gets 3: that filled-in value starts a
-new request and never lowers the maximum a request already has, and `route`
-then prints the maximum the ledger holds. The execution library requires a
-ledger path when a maximum is set; it cannot silently start a second
+new request and never lowers a maximum somebody chose (stated when the request
+began, or changed since), and `route` then prints the maximum the ledger holds. A
+request begun without any maximum, by a real probe that inherited its ID for
+example, holds 200 if its calls are counted at all (with a ledger, a daily limit or
+the capacity policy); nobody chose that, so the filled-in 3 lowers it. The execution
+library requires a ledger path when a maximum is set; it cannot silently start a second
 independent budget. With neither a stated maximum nor a request ID, no
 per-request maximum applies. This is a dispatch limit, not a vendor billing or
 token limit. A
