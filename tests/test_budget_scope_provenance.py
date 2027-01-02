@@ -107,7 +107,6 @@ def test_a_maximum_the_caller_passes_tightens_under_the_filled_in_default(isolat
 def test_the_filled_in_default_lowers_a_limit_nobody_chose(isolated, monkeypatch):
     # An entry point without a limit (a real probe that inherited the request ID) starts the
     # request at 200. The 3 the command line fills in left it there, and route printed 200.
-    from makewand import budget_watch
     monkeypatch.delenv("MAKEWAND_MAX_MODEL_CALLS")
     data = _scoped_ledger()
     layered_budget.scopes(data, "probed", None)
