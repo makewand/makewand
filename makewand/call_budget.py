@@ -527,9 +527,6 @@ def request_budget(request_id, maximum=None, budget_file=None):
         before = counter["maximum"]
         if maximum is not None:
             counter["maximum"] = maximum
-            # Somebody chose it, also when it equals what the request began with: the default
-            # the command line fills in leaves it alone (layered_budget.maximum_chosen).
-            counter["maximum_source"] = "stated"
             _save(path_obj, data)
         reserved = sum(hold["remaining"] for hold in _active_holds(data).values()
                        if ["tasks", request_id] in hold.get("scopes", []))

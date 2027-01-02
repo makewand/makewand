@@ -143,37 +143,6 @@ def test_a_limit_put_in_the_environment_after_the_default_counts_as_stated(isola
     assert data["scopes"]["tasks"]["named"]["maximum"] == 1
 
 
-def test_a_limit_set_to_what_the_request_began_with_is_a_choice(isolated, tmp_path, monkeypatch):
-    # A request an entry point without a limit began holds 200. Once the filled-in default
-    # had lowered it, `budget request --set-limit 200` gave it a number equal to the initial
-    # one: by the numbers alone nobody had chosen it, and the next default lowered it again.
-    from makewand import budget_watch
-
-    def call():
-        budget.complete(budget.reserve("codex", "fast", task_id="probed"), True, 0)
-
-    def defaulted(value):
-        monkeypatch.setenv("MAKEWAND_MAX_MODEL_CALLS", value)
-        monkeypatch.setenv("MAKEWAND_MAX_MODEL_CALLS_DEFAULTED", value)
-
-    def counter():
-        return json.loads((tmp_path / "calls.json").read_text())["scopes"]["tasks"]["probed"]
-
-    monkeypatch.delenv("MAKEWAND_MAX_MODEL_CALLS")
-    call()
-    assert (counter()["maximum"], counter()["maximum_source"]) == (layered_budget.DEFAULT_PROJECT, "default")
-    defaulted("3")
-    call()
-    assert counter()["maximum"] == 3
-    monkeypatch.delenv("MAKEWAND_MAX_MODEL_CALLS_DEFAULTED")
-    monkeypatch.setenv("MAKEWAND_MAX_MODEL_CALLS", "200")
-    assert budget.request_budget("probed", maximum=200)["maximum"] == 200
-    defaulted("3")
-    call()
-    assert (counter()["maximum"], counter()["initial_maximum"]) == (200, layered_budget.DEFAULT_PROJECT)
-    assert budget_watch.request_maximum("probed", str(tmp_path / "calls.json")) == 200
-
-
 def test_only_task_counters_carry_provenance(isolated):
     data = _scoped_ledger()
     keys = layered_budget.scopes(data, "plain", 3)

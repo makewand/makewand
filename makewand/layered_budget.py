@@ -195,8 +195,7 @@ def scopes(data, task, maximum):
         if counter is None:
             counter = s[group][key] = {"maximum": limit, "used": 0}
             if group == "tasks":
-                # A later, smaller limit lowers maximum; initial_maximum keeps what the task was
-                # given, and the source becomes "stated" once somebody sets the maximum.
+                # A later, smaller limit lowers maximum; these keep what the task was given.
                 counter.update(initial_maximum=limit, maximum_source=source)
         # Tightening only changes this scope, never the machine or another task. The 3 the
         # command line fills in for a request ID is nobody's choice: it lowers a maximum nobody
@@ -208,11 +207,10 @@ def scopes(data, task, maximum):
 
 
 def maximum_chosen(counter):
-    """Whether somebody chose this request's maximum: it was stated when the request began
-    or set with `budget request --set-limit` (both recorded as the source), or it differs
-    from the initial one (lowered by a stated limit; raised by a version that did not record
-    the source). Nobody chose the 200 an entry point without a limit starts a request with,
-    nor the 3 the command line fills in."""
+    """Whether somebody chose this request's maximum: it was stated when the request began,
+    or changed since (raised with `budget request --set-limit`, lowered by a stated limit).
+    Nobody chose the 200 an entry point without a limit starts a request with, nor the 3 the
+    command line fills in."""
     return (counter.get("maximum_source") == "stated"
             or counter["maximum"] != counter.get("initial_maximum", counter["maximum"]))
 

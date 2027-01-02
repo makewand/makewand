@@ -117,8 +117,11 @@ permission changes or writes.
 
 `--max-model-calls` states a request's maximum at the CLI entry point. A call
 with `--request-id` and no stated maximum gets 3: that filled-in value starts a
-new request and never lowers the maximum a request already has, and `route`
-then prints the maximum the ledger holds. The execution library requires a
+new request and never lowers a maximum somebody chose (stated when the request
+began, or changed since), and `route` then prints the maximum the ledger holds. A
+request begun without any maximum, by a real probe that inherited its ID for
+example, holds 200; nobody chose that, so the filled-in 3 lowers it. The execution
+library requires a
 ledger path when a maximum is set; it cannot silently start a second
 independent budget. With neither a stated maximum nor a request ID, no
 per-request maximum applies. This is a dispatch limit, not a vendor billing or
